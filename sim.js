@@ -240,3 +240,15 @@ function upgradeScouting() {
   const cost = t.staff.scouting.level * 4.0;
   if (t.cash < cost) { alert(`Need ${fmtM(cost)} cash to expand Scouting Dept.`); return; }
   t.cash = round1(t.cash - cost);
+
+  t.staff.scouting.level += 1;
+  t.staff.scouting.budget = round1(t.staff.scouting.budget + 1.5);
+  saveGame(); render();
+}
+
+function startNextRegularSeason() {
+  G.year += 1; G.week = 1; G.phase = "REGULAR";
+  G.teams.forEach(t => { t.wins = 0; t.losses = 0; t.pf = 0; t.pa = 0; });
+  G.schedule = generateSchedule(G.teams);
+  saveGame(); render();
+}
