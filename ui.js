@@ -49,7 +49,7 @@ function render() {
   else if (currentTab === "finances") main.innerHTML = viewFinances();
   else if (currentTab === "draft") main.innerHTML = viewDraft();
   else if (currentTab === "league") main.innerHTML = viewLeague();
-  else if (currentTab === "stats") main.innerHTML = viewStats();=
+  else if (currentTab === "stats") main.innerHTML = viewStats();
 }
 
 function viewHub() {
