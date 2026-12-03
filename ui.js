@@ -2,6 +2,9 @@ let currentTab = "hub";
 let rosterFilter = "ALL";
 let rosterSort = "ovr";
 let draftPosFilter = "ALL";
+let statsScope = "TEAM"; // TEAM | LEAGUE
+let statsCat = "PASS";   // PASS | RUSH | REC | DEF | PEN
+
 
 function switchTab(tab) {
   currentTab = tab;
@@ -46,6 +49,7 @@ function render() {
   else if (currentTab === "finances") main.innerHTML = viewFinances();
   else if (currentTab === "draft") main.innerHTML = viewDraft();
   else if (currentTab === "league") main.innerHTML = viewLeague();
+  else if (currentTab === "stats") main.innerHTML = viewStats();=
 }
 
 function viewHub() {
@@ -258,6 +262,64 @@ function viewDraft() {
   `;
 }
 
+function viewStats() {
+  let pool = [];
+  if (statsScope === "TEAM") {
+    pool = G.teams[G.userTeamId].roster.map(p => ({ ...p, teamName: G.teams[G.userTeamId].name, teamId: G.userTeamId }));
+  } else {
+    G.teams.forEach(t => {
+      t.roster.forEach(p => { if (p.squad === "ACTIVE") pool.push({ ...p, teamName: t.name, teamId: t.id }); });
+    });
+  }
+
+  pool.forEach(p => ensureStats(p));
+  let filtered = [];
+  if (statsCat === "PASS") filtered = pool.filter(p => p.stats.passYds > 0 || p.pos === "QB").sort((a,b) => b.stats.passYds - a.stats.passYds);
+  else if (statsCat === "RUSH") filtered = pool.filter(p => p.stats.rushYds > 0).sort((a,b) => b.stats.rushYds - a.stats.rushYds);
+  else if (statsCat === "REC") filtered = pool.filter(p => p.stats.recYds > 0 || p.stats.rec > 0).sort((a,b) => b.stats.recYds - a.stats.recYds);
+  else if (statsCat === "DEF") filtered = pool.filter(p => (p.stats.tackles + p.stats.sacks + p.stats.defInts) > 0).sort((a,b) => (b.stats.sacks*3 + b.stats.defInts*4 + b.stats.tackles) - (a.stats.sacks*3 + a.stats.defInts*4 + a.stats.tackles));
+  else filtered = pool.filter(p => p.stats.penalties > 0).sort((a,b) => b.stats.penalties - a.stats.penalties);
+
+  const rows = filtered.slice(0, 35).map((p, i) => {
+    const s = p.stats;
+    let line = "";
+    if (statsCat === "PASS") line = `${s.passYds} YDS • ${s.passTD} TD • ${s.ints} INT`;
+    else if (statsCat === "RUSH") line = `${s.rushYds} YDS • ${s.rushTD} TD`;
+    else if (statsCat === "REC") line = `${s.rec} REC • ${s.recYds} YDS • ${s.recTD} TD`;
+    else if (statsCat === "DEF") line = `${s.tackles} TKL • ${s.sacks} SCK • ${s.defInts} INT`;
+    else line = `${s.penalties} Flags • ${s.penYds} Yds`;
+
+    return `
+      <div class="row" onclick="jumpToPlayer(${p.teamId}, '${p.id}')" style="cursor:pointer">
+        <div>
+          <div><b>#${i+1} ${p.name}</b> <span class="badge">${p.pos}</span> ${statsScope === "LEAGUE" ? `<span class="sub-meta">(${p.teamName})</span>` : ""}</div>
+          <div class="sub-meta">GP: ${s.games} • OVR ${p.ovr}</div>
+        </div>
+        <div style="text-align:right;font-weight:700;font-size:12px;color:var(--accent)">${line}</div>
+      </div>`;
+  }).join("") || `<div style="color:var(--muted);font-size:12px">No stats recorded yet—simulate a week to generate box scores!</div>`;
+
+  return `
+    <div class="card">
+      <div class="card-header"><span>${G.year} Season Statistics</span></div>
+      <div class="grid-2" style="margin-bottom:10px">
+        <select onchange="statsScope=this.value;render()">
+          <option value="TEAM" ${statsScope==="TEAM"?"selected":""}>My Team</option>
+          <option value="LEAGUE" ${statsScope==="LEAGUE"?"selected":""}>League Leaders (32)</option>
+        </select>
+        <select onchange="statsCat=this.value;render()">
+          <option value="PASS" ${statsCat==="PASS"?"selected":""}>Passing</option>
+          <option value="RUSH" ${statsCat==="RUSH"?"selected":""}>Rushing</option>
+          <option value="REC" ${statsCat==="REC"?"selected":""}>Receiving</option>
+          <option value="DEF" ${statsCat==="DEF"?"selected":""}>Defense</option>
+          <option value="PEN" ${statsCat==="PEN"?"selected":""}>Penalties</option>
+        </select>
+      </div>
+      ${rows}
+    </div>
+  `;
+}
+
 function viewLeague() {
   const sorted = [...G.teams].sort((a,b) => (b.wins - a.wins) || ((b.pf-b.pa) - (a.pf-a.pa)));
   return `
@@ -315,6 +377,14 @@ function openPlayerModal(playerId) {
       <div class="row"><span>Standard Cut Dead Cap</span><span style="color:var(--red)">${fmtM(dead.totalAccel)} (Saves ${fmtM(dead.netSavingsNow)})</span></div>
       ${p.contract.yearsLeft > 1 && p.squad === "ACTIVE" ? `<div class="row"><span>Post-June 1 Cut Split</span><span>${fmtM(dead.postJuneNow)} now / ${fmtM(dead.postJuneNext)} next yr</span></div>` : ""}
     </div>
+        <div class="card" style="background:var(--card-alt);font-size:12px">
+      <b>${G.year} Stats (${ensureStats(p).games} GP):</b>
+      ${p.pos==="QB" ? ` ${p.stats.passYds} Pass Yds, ${p.stats.passTD} TD, ${p.stats.ints} INT` : ""}
+      ${["RB","WR","TE","QB"].includes(p.pos) && (p.stats.rushYds||p.stats.recYds) ? ` ${p.stats.rushYds} Rush Yds (${p.stats.rushTD} TD) • ${p.stats.rec} Rec, ${p.stats.recYds} Yds (${p.stats.recTD} TD)` : ""}
+      ${["DL","LB","CB","S"].includes(p.pos) ? ` ${p.stats.tackles} Tkl, ${p.stats.sacks} Sck, ${p.stats.defInts} INT` : ""}
+      ${["OL","K","P","LS"].includes(p.pos) ? ` ${p.stats.penalties} Penalties (${p.stats.penYds} yds)` : ""}
+    </div>
+
     <div style="display:flex;flex-direction:column;gap:8px">
       <button class="secondary" onclick="toggleSquad('${p.id}')">
         ${p.squad === "PS" ? "Promote to 53-Man Active Roster" : "Demote to 16-Man Practice Squad"}
