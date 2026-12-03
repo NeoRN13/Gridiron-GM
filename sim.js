@@ -62,7 +62,6 @@ function creditDriveStats(offTeam, defTeam, yds, isTD) {
     }
   }
 
-  // Defensive tackles, sacks & interceptions
   for (let i = 0; i < rand(3, 5); i++) {
     const d = pick(defenders);
     if (d) ensureStats(d).tackles += 1;
@@ -148,11 +147,6 @@ function simSingleGame(game, isUserGame) {
   home.cash = round1(home.cash + ticketRev);
 }
 
-
-  const ticketRev = round1((home.stadium.capacity * (0.78 + home.stadium.tier * 0.06) * (65 + home.stadium.tier * 25)) / 1000000);
-  home.cash = round1(home.cash + ticketRev);
-}
-
 function simWeek() {
   const userTeam = G.teams[G.userTeamId];
   const activeCount = userTeam.roster.filter(p => p.squad === "ACTIVE").length;
@@ -186,7 +180,6 @@ function processSeasonRolloverAndCap() {
     t.deadCapCurrent = t.deadCapNext;
     t.deadCapNext = 0;
 
-    // Pay staff salaries out of cash
     const staffCost = round1(t.staff.hc.salary + t.staff.oc.salary + t.staff.dc.salary + t.staff.scouting.budget);
     t.cash = round1(t.cash - staffCost);
 
@@ -297,7 +290,6 @@ function upgradeScouting() {
   const cost = t.staff.scouting.level * 4.0;
   if (t.cash < cost) { alert(`Need ${fmtM(cost)} cash to expand Scouting Dept.`); return; }
   t.cash = round1(t.cash - cost);
-
   t.staff.scouting.level += 1;
   t.staff.scouting.budget = round1(t.staff.scouting.budget + 1.5);
   saveGame(); render();
