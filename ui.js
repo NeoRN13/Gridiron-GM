@@ -192,3 +192,155 @@ function viewFinances() {
       </div>
       <div class="row">
         <div><b>Scouting Dept Level ${t.staff.scouting.level}/5</b><div class="sub-meta">Reveals true rookie ratings</div></div>
+        ${t.staff.scouting.level < 5 ? `<button class="sm" onclick="upgradeScouting()">Expand ($${t.staff.scouting.level * 4}M)</button>` : `<span class="badge">Max</span>`}
+      </div>
+    </div>
+  `;
+}
+
+function scoutProspect(id) {
+  const t = G.teams[G.userTeamId];
+  const p = G.draftClass.find(x => x.id === id);
+  if (!p || p.scouted) return;
+  if (t.cash < 0.5) { alert("Need $0.5M cash to run private workout."); return; }
+  t.cash = round1(t.cash - 0.5);
+  p.scouted = true;
+  saveGame(); render();
+}
+
+function draftProspect(id) {
+  if (G.week <= 18) { alert("Finish the regular season to enter the Offseason Draft!"); return; }
+  const t = G.teams[G.userTeamId];
+  if (t.roster.filter(x => x.squad === "ACTIVE").length >= 53) {
+    alert("Your 53-man active roster is full! Cut or demote a player first."); return;
+  }
+  const idx = G.draftClass.findIndex(x => x.id === id);
+  if (idx === -1) return;
+  const p = G.draftClass.splice(idx, 1)[0];
+  p.squad = "ACTIVE";
+  t.roster.push(p);
+  G.news.unshift(`${t.city} ${t.name} drafted ${p.pos} ${p.name} (OVR ${p.ovr} / POT ${p.pot})!`);
+  saveGame(); render();
+}
+
+function viewDraft() {
+  const t = G.teams[G.userTeamId];
+  const scoutAcc = 8 - t.staff.scouting.level;
+  const positions = ["ALL","QB","RB","WR","TE","OL","DL","LB","CB","S"];
+  const list = G.draftClass.filter(p => draftPosFilter === "ALL" || p.pos === draftPosFilter).slice(0, 60);
+
+  return `
+    <div class="card">
+      <div class="card-header">
+        <span>${G.year} Combine & Draft Board</span>
+        <span class="badge">Scouting Lvl ${t.staff.scouting.level}</span>
+      </div>
+      <select style="margin-bottom:8px" onchange="draftPosFilter=this.value;render()">
+        ${positions.map(pos => `<option value="${pos}" ${draftPosFilter===pos?"selected":""}>Position: ${pos}</option>`).join("")}
+      </select>
+      ${list.map((p, i) => {
+        const estOvr = p.scouted ? p.ovr : `${Math.max(50, p.ovr - scoutAcc)}-${Math.min(99, p.ovr + scoutAcc)}`;
+        const estPot = p.scouted ? p.pot : `${Math.max(55, p.pot - scoutAcc)}-${Math.min(99, p.pot + scoutAcc)}`;
+        return `
+          <div class="row">
+            <div>
+              <div><span class="badge">${p.pos}</span> <b>#${i+1} ${p.name}</b> <span class="sub-meta">(${p.age}y)</span></div>
+              <div class="sub-meta">40yd: ${p.combine.forty}s • Bench: ${p.combine.bench} • Vert: ${p.combine.vert}"</div>
+              <div class="sub-meta">OVR: <b>${estOvr}</b> • POT: <b>${estPot}</b></div>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:4px">
+              ${!p.scouted ? `<button class="sm secondary" onclick="scoutProspect('${p.id}')">Scout ($0.5M)</button>` : `<span class="badge ovr">Scouted</span>`}
+              ${G.week > 18 ? `<button class="sm success" onclick="draftProspect('${p.id}')">Draft</button>` : ""}
+            </div>
+          </div>`;
+      }).join("")}
+    </div>
+  `;
+}
+
+function viewLeague() {
+  const sorted = [...G.teams].sort((a,b) => (b.wins - a.wins) || ((b.pf-b.pa) - (a.pf-a.pa)));
+  return `
+    <div class="card">
+      <div class="card-header">
+        <span>32-Team Standings</span>
+        <div>
+          <button class="sm secondary" onclick="switchUserTeamModal()">Switch Team</button>
+          <button class="sm danger" onclick="if(confirm('Start brand new league?')) initNewLeague(G.userTeamId)">Reset</button>
+        </div>
+      </div>
+      ${sorted.map((t, i) => `
+        <div class="row" style="${t.id===G.userTeamId?'background:rgba(56,189,248,0.1);padding:8px;border-radius:6px':''}">
+          <div><b>#${i+1} ${t.city} ${t.name}</b> <span class="badge">${t.conf} ${t.div}</span></div>
+          <div><b>${t.wins}-${t.losses}</b> <span class="sub-meta">(${t.pf - t.pa >= 0 ? "+" : ""}${t.pf - t.pa})</span></div>
+        </div>
+      `).join("")}
+    </div>
+  `;
+}
+
+function openModal(html) {
+  document.getElementById("modalContent").innerHTML = html;
+  document.getElementById("modalBackdrop").classList.add("open");
+}
+function closeModal(e) {
+  if (!e || e.target.id === "modalBackdrop") document.getElementById("modalBackdrop").classList.remove("open");
+}
+
+function openPlayerModal(playerId) {
+  const t = G.teams[G.userTeamId];
+  const p = t.roster.find(x => x.id === playerId);
+  if (!p) return;
+  const dead = getCutDeadCap(p);
+  const canRestructure = p.squad === "ACTIVE" && p.contract.yearsLeft >= 2 && p.contract.baseSalary > 1.2;
+  const spreadYrs = Math.min(5, p.contract.yearsLeft);
+  const restructureSave = canRestructure ? round1((p.contract.baseSalary - 1.1) - ((p.contract.baseSalary - 1.1) / spreadYrs)) : 0;
+
+  openModal(`
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+      <h3 style="margin:0">${p.name}</h3>
+      <span class="badge">${p.pos} • ${p.squad}</span>
+    </div>
+    <div class="grid-3" style="margin-bottom:10px">
+      <div class="stat-box"><div class="stat-lbl">OVR / POT</div><div class="stat-num">${p.ovr} / ${p.pot}</div></div>
+      <div class="stat-box"><div class="stat-lbl">Age</div><div class="stat-num">${p.age}</div></div>
+      <div class="stat-box"><div class="stat-lbl">Penalties</div><div class="stat-num">${p.stats.penalties} (${p.stats.penYds}y)</div></div>
+    </div>
+    <div class="card" style="background:var(--card-alt)">
+      <div class="row"><span>Years Remaining</span><b>${p.contract.yearsLeft} yrs</b></div>
+      <div class="row"><span>Base Salary</span><b>${fmtM(p.contract.baseSalary)}</b></div>
+      <div class="row"><span>Prorated Signing Bonus</span><b>${fmtM(p.contract.proratedBonus)}/yr</b></div>
+      <div class="row"><span>Total Cap Hit</span><b>${fmtM(p.contract.baseSalary + p.contract.proratedBonus)}</b></div>
+      <div class="row"><span>Standard Cut Dead Cap</span><span style="color:var(--red)">${fmtM(dead.totalAccel)} (Saves ${fmtM(dead.netSavingsNow)})</span></div>
+      ${p.contract.yearsLeft > 1 && p.squad === "ACTIVE" ? `<div class="row"><span>Post-June 1 Cut Split</span><span>${fmtM(dead.postJuneNow)} now / ${fmtM(dead.postJuneNext)} next yr</span></div>` : ""}
+    </div>
+    <div style="display:flex;flex-direction:column;gap:8px">
+      <button class="secondary" onclick="toggleSquad('${p.id}')">
+        ${p.squad === "PS" ? "Promote to 53-Man Active Roster" : "Demote to 16-Man Practice Squad"}
+      </button>
+      ${canRestructure ? `<button class="success" onclick="restructureContract('${p.id}')">Restructure Base to Bonus (Save ${fmtM(restructureSave)} Now)</button>` : ""}
+      <button class="danger" onclick="cutPlayer('${p.id}', false)">Release Player (Standard Cut)</button>
+      ${p.contract.yearsLeft > 1 && p.squad === "ACTIVE" ? `<button class="secondary" onclick="cutPlayer('${p.id}', true)">Designate Post-June 1 Cut</button>` : ""}
+      <button class="secondary" onclick="closeModal()">Close</button>
+    </div>
+  `);
+}
+
+function switchUserTeamModal() {
+  openModal(`
+    <h3>Select Controlled Franchise</h3>
+    <div style="max-height:55vh;overflow-y:auto">
+      ${G.teams.map(t => `
+        <div class="row" onclick="G.userTeamId=${t.id};saveGame();closeModal();render()" style="cursor:pointer">
+          <span>${t.city} ${t.name}</span>
+          <span class="badge">${t.wins}-${t.losses}</span>
+        </div>
+      `).join("")}
+    </div>
+  `);
+}
+
+const savedRaw = localStorage.getItem("gridiron_gm_save_v1");
+if (savedRaw) { G = JSON.parse(savedRaw); render(); }
+else { initNewLeague(31); render(); }
+
