@@ -68,7 +68,8 @@ function genPlayer(pos, isRookie = false, tier = "depth") {
     awareness: rand(45, 95),
     squad: "ACTIVE",
     contract: { yearsLeft: yrs, baseSalary: baseSal, proratedBonus: bonusPerYr, originalYears: yrs },
-    stats: { penalties: 0, penYds: 0 }
+    stats: { games: 0, passYds: 0, passTD: 0, ints: 0, rushYds: 0, rushTD: 0, rec: 0, recYds: 0, recTD: 0, tackles: 0, sacks: 0, defInts: 0, penalties: 0, penYds: 0 }
+
   };
 }
 
@@ -149,6 +150,13 @@ function initNewLeague(userTeamIdx = 31) {
     news: ["2026 Season Ready! Manage your 53-man active roster, 16-man practice squad, cap rollover, and stadium revenue."]
   };
   saveGame();
+}
+
+function ensureStats(p) {
+  if (!p.stats) p.stats = {};
+  const keys = ["games","passYds","passTD","ints","rushYds","rushTD","rec","recYds","recTD","tackles","sacks","defInts","penalties","penYds"];
+  keys.forEach(k => { if (typeof p.stats[k] !== "number") p.stats[k] = 0; });
+  return p.stats;
 }
 
 function saveGame() { localStorage.setItem("gridiron_gm_save_v1", JSON.stringify(G)); }
