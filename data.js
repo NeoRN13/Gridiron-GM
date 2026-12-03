@@ -43,17 +43,17 @@ const pick = arr => arr[Math.floor(Math.random() * arr.length)];
 const round1 = n => Math.round(n * 10) / 10;
 const fmtM = n => (n < 0 ? "-$" : "$") + Math.abs(n).toFixed(1) + "M";
 
-function genPlayer(pos, isRookie = false, tier = "avg") {
+function genPlayer(pos, isRookie = false, tier = "depth") {
   const age = isRookie ? rand(21, 23) : rand(22, 33);
-  let baseOvr = tier === "star" ? rand(82, 94) : tier === "starter" ? rand(72, 83) : rand(58, 72);
+  let baseOvr = tier === "star" ? rand(84, 93) : tier === "starter" ? rand(73, 81) : rand(58, 71);
   if (isRookie) baseOvr = rand(56, 79);
   const pot = Math.min(99, baseOvr + (age <= 24 ? rand(6, 20) : age <= 27 ? rand(1, 7) : 0));
 
-    const aav = isRookie ? round1(0.9 + (baseOvr - 55) * 0.12) :
-              baseOvr >= 88 ? round1(rand(18, 28)) :
-              baseOvr >= 80 ? round1(rand(8, 15)) :
-              baseOvr >= 72 ? round1(rand(2.5, 6.5)) : round1(rand(0.9, 2.0));
-              
+  const yrs = isRookie ? 4 : rand(1, 4);
+  const aav = isRookie ? round1(0.9 + (baseOvr - 55) * 0.12) :
+              baseOvr >= 88 ? round1(rand(16, 25)) :
+              baseOvr >= 81 ? round1(rand(7, 13)) :
+              baseOvr >= 75 ? round1(rand(2.2, 5.0)) : round1(rand(0.9, 1.5));
   const totalVal = round1(aav * yrs);
   const bonusTotal = round1(totalVal * (isRookie ? 0.45 : rand(25, 50) / 100));
   const bonusPerYr = round1(bonusTotal / yrs);
@@ -77,7 +77,7 @@ function genDraftClass(year) {
   const prospects = [];
   for (let i = 0; i < 230; i++) {
     const pos = i < 180 ? pick(positions.slice(0, 9)) : pick(positions);
-    const p = genPlayer(pos, true, "avg");
+    const p = genPlayer(pos, true, "depth");
     p.ovr = Math.min(82, Math.max(54, Math.round(78 - (i * 0.09) + rand(-6, 6))));
     p.pot = Math.min(99, p.ovr + rand(5, 22));
     p.scouted = false;
