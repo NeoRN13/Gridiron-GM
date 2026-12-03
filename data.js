@@ -94,27 +94,40 @@ function genDraftClass(year) {
 
 function initNewLeague(userTeamIdx = 31) {
   const baseCap = 255.0;
+  const starEligible = ["QB","RB","WR","TE","OL","DL","LB","CB","S"];
   const teams = TEAMS_DATA.map((t, idx) => {
     const roster = [];
+    const starPositions = [...starEligible].sort(() => Math.random() - 0.5).slice(0, rand(3, 5));
+
     Object.entries(POS_TARGETS).forEach(([pos, count]) => {
       for (let i = 0; i < count; i++) {
-        const tier = i === 0 ? (Math.random() < 0.35 ? "star" : "starter") : (i === 1 ? "starter" : "depth");
-        roster.push(genPlayer(pos, false, tier));
+        let tier = "depth";
+        if (i === 0 && starPositions.includes(pos)) tier = "star";
+        else if (i === 0 || (i === 1 && count >= 6 && Math.random() < 0.45)) tier = "starter";
+        const p = genPlayer(pos, false, tier);
+        if (["K","P","LS"].includes(pos)) {
+          p.ovr = rand(65, 78);
+          p.contract.baseSalary = round1(rand(0.9, 2.2));
+          p.contract.proratedBonus = round1(rand(0.2, 0.8));
+        }
+        roster.push(p);
       }
     });
+
     const psPositions = ["QB","RB","WR","WR","TE","OL","OL","OL","DL","DL","LB","LB","CB","CB","S","WR"];
     psPositions.forEach(pos => {
       const p = genPlayer(pos, false, "depth");
       p.age = rand(21, 25);
-      p.pot = Math.min(88, p.ovr + rand(8, 18));
+      p.pot = Math.min(86, p.ovr + rand(8, 16));
       p.squad = "PS";
       p.contract = { yearsLeft: 1, baseSalary: 0.3, proratedBonus: 0, originalYears: 1 };
       roster.push(p);
     });
+
     return {
       id: idx, city: t.city, name: t.name, conf: t.conf, div: t.div, marketSize: t.mkt,
       wins: 0, losses: 0, pf: 0, pa: 0,
-      cash: 85.0, rolloverCap: round1(rand(2, 14)),
+      cash: 85.0, rolloverCap: round1(rand(4, 15)),
       deadCapCurrent: 0, deadCapNext: 0,
       stadium: { name: t.city + " Field", capacity: Math.round(62000 + t.mkt * 6000), tier: 1 },
       staff: {
