@@ -49,11 +49,11 @@ function genPlayer(pos, isRookie = false, tier = "avg") {
   if (isRookie) baseOvr = rand(56, 79);
   const pot = Math.min(99, baseOvr + (age <= 24 ? rand(6, 20) : age <= 27 ? rand(1, 7) : 0));
 
-  const yrs = isRookie ? 4 : rand(1, 4);
-  const aav = isRookie ? round1(0.9 + (baseOvr - 55) * 0.12) :
-              baseOvr >= 88 ? round1(rand(22, 34)) :
-              baseOvr >= 80 ? round1(rand(11, 21)) :
-              baseOvr >= 72 ? round1(rand(4, 10)) : round1(rand(1.0, 3.2));
+    const aav = isRookie ? round1(0.9 + (baseOvr - 55) * 0.12) :
+              baseOvr >= 88 ? round1(rand(18, 28)) :
+              baseOvr >= 80 ? round1(rand(8, 15)) :
+              baseOvr >= 72 ? round1(rand(2.5, 6.5)) : round1(rand(0.9, 2.0));
+              
   const totalVal = round1(aav * yrs);
   const bonusTotal = round1(totalVal * (isRookie ? 0.45 : rand(25, 50) / 100));
   const bonusPerYr = round1(bonusTotal / yrs);
