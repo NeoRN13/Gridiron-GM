@@ -92,6 +92,19 @@ function genDraftClass(year) {
   }
   return prospects.sort((a,b) => (b.ovr + b.pot*0.4 + rand(-8,8)) - (a.ovr + a.pot*0.4));
 }
+function generateSchedule(teams) {
+  const weeks = [];
+  const ids = teams.map(t => t.id);
+  for (let w = 1; w <= 18; w++) {
+    const shuffled = [...ids].sort(() => Math.random() - 0.5);
+    const games = [];
+    for (let i = 0; i < 32; i += 2) {
+      games.push({ homeId: shuffled[i], awayId: shuffled[i+1], played: false, homeScore: 0, awayScore: 0, logs: [] });
+    }
+    weeks.push(games);
+  }
+  return weeks;
+}
 
 function initNewLeague(userTeamIdx = 31) {
   const baseCap = 255.0;
