@@ -35,6 +35,48 @@ function getTeamUnitRatings(team) {
   };
 }
 
+function creditDriveStats(offTeam, defTeam, yds, isTD) {
+  const getStarters = (team, positions, count) =>
+    team.roster.filter(p => p.squad === "ACTIVE" && positions.includes(p.pos))
+               .sort((a,b) => b.ovr - a.ovr).slice(0, count);
+
+  const qb = getStarters(offTeam, ["QB"], 1)[0];
+  const rbs = getStarters(offTeam, ["RB"], 2);
+  const targets = getStarters(offTeam, ["WR","TE","RB"], 5);
+  const defenders = getStarters(defTeam, ["DL","LB","CB","S"], 11);
+
+  if (yds > 0) {
+    const passShare = Math.random() < 0.62;
+    if (passShare && qb && targets.length) {
+      const rec = pick(targets);
+      const qS = ensureStats(qb), rS = ensureStats(rec);
+      qS.passYds += yds;
+      rS.rec += rand(1, 3);
+      rS.recYds += yds;
+      if (isTD) { qS.passTD += 1; rS.recTD += 1; }
+    } else if (rbs.length) {
+      const rb = Math.random() < 0.72 ? rbs[0] : (rbs[1] || rbs[0]);
+      const rbS = ensureStats(rb);
+      rbS.rushYds += yds;
+      if (isTD) rbS.rushTD += 1;
+    }
+  }
+
+  // Defensive tackles, sacks & interceptions
+  for (let i = 0; i < rand(3, 5); i++) {
+    const d = pick(defenders);
+    if (d) ensureStats(d).tackles += 1;
+  }
+  if (Math.random() < 0.14) {
+    const rusher = pick(getStarters(defTeam, ["DL","LB"], 6));
+    if (rusher) { const s = ensureStats(rusher); s.sacks += 1; s.tackles += 1; }
+  }
+  if (!isTD && yds < 22 && Math.random() < 0.08 && qb) {
+    const db = pick(getStarters(defTeam, ["CB","S","LB"], 7));
+    if (db) { ensureStats(qb).ints += 1; ensureStats(db).defInts += 1; }
+  }
+}
+
 function simSingleGame(game, isUserGame) {
   const home = G.teams[game.homeId];
   const away = G.teams[game.awayId];
@@ -42,6 +84,10 @@ function simSingleGame(game, isUserGame) {
   const aRat = getTeamUnitRatings(away);
   let hScore = 0, aScore = 0;
   const logs = [];
+
+  [home, away].forEach(tm => {
+    tm.roster.filter(p => p.squad === "ACTIVE").forEach(p => { ensureStats(p).games += 1; });
+  });
 
   for (let d = 1; d <= 20; d++) {
     const isHomeOff = d % 2 === 1;
@@ -59,8 +105,9 @@ function simSingleGame(game, isUserGame) {
       const offender = candidates.sort((a,b) => (a[pen.trait] + rand(0,35)) - (b[pen.trait] + rand(0,35)))[0];
 
       if (offender) {
-        offender.stats.penalties += 1;
-        offender.stats.penYds += pen.yds;
+        const oS = ensureStats(offender);
+        oS.penalties += 1;
+        oS.penYds += pen.yds;
         if (pen.side === "OFF") driveYds -= pen.yds; else driveYds += pen.yds;
         if (isUserGame) {
           logs.push({
@@ -74,11 +121,16 @@ function simSingleGame(game, isUserGame) {
 
     const roll = rand(1, 100) + (offPower - defPower);
     if (roll > 68 && driveYds >= 42) {
+      const tdYds = Math.max(45, driveYds);
+      creditDriveStats(offTeam, defTeam, tdYds, true);
       if (isHomeOff) hScore += 7; else aScore += 7;
-      if (isUserGame) logs.push({ type:"SCORE", qtr, text:`Q${qtr}: ${offTeam.name} Touchdown drive (${Math.max(45, driveYds)} yds)!` });
+      if (isUserGame) logs.push({ type:"SCORE", qtr, text:`Q${qtr}: ${offTeam.name} Touchdown drive (${tdYds} yds)!` });
     } else if (roll > 46 && driveYds >= 28) {
+      creditDriveStats(offTeam, defTeam, driveYds, false);
       if (isHomeOff) hScore += 3; else aScore += 3;
       if (isUserGame) logs.push({ type:"SCORE", qtr, text:`Q${qtr}: ${offTeam.name} kicks a field goal.` });
+    } else {
+      creditDriveStats(offTeam, defTeam, Math.max(0, Math.round(driveYds * 0.45)), false);
     }
   }
 
@@ -91,6 +143,11 @@ function simSingleGame(game, isUserGame) {
   home.pf += hScore; home.pa += aScore;
   away.pf += aScore; away.pa += hScore;
   if (hScore > aScore) { home.wins++; away.losses++; } else { away.wins++; home.losses++; }
+
+  const ticketRev = round1((home.stadium.capacity * (0.78 + home.stadium.tier * 0.06) * (65 + home.stadium.tier * 25)) / 1000000);
+  home.cash = round1(home.cash + ticketRev);
+}
+
 
   const ticketRev = round1((home.stadium.capacity * (0.78 + home.stadium.tier * 0.06) * (65 + home.stadium.tier * 25)) / 1000000);
   home.cash = round1(home.cash + ticketRev);
@@ -248,7 +305,10 @@ function upgradeScouting() {
 
 function startNextRegularSeason() {
   G.year += 1; G.week = 1; G.phase = "REGULAR";
-  G.teams.forEach(t => { t.wins = 0; t.losses = 0; t.pf = 0; t.pa = 0; });
+  G.teams.forEach(t => {
+    t.wins = 0; t.losses = 0; t.pf = 0; t.pa = 0;
+    t.roster.forEach(p => { p.stats = {}; ensureStats(p); });
+  });
   G.schedule = generateSchedule(G.teams);
   saveGame(); render();
 }
