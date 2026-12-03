@@ -266,7 +266,8 @@ function viewLeague() {
         <span>32-Team Standings</span>
         <div>
           <button class="sm secondary" onclick="switchUserTeamModal()">Switch Team</button>
-          <button class="sm danger" onclick="if(confirm('Start brand new league?')) initNewLeague(G.userTeamId)">Reset</button>
+          <button class="sm danger" onclick="localStorage.removeItem('gridiron_gm_save_v1');initNewLeague(G.userTeamId);render();">Reset</button>
+
         </div>
       </div>
       ${sorted.map((t, i) => `
