@@ -33,6 +33,13 @@
   <div class="modal" id="modalContent" onclick="event.stopPropagation()"></div>
 </div>
 
+<script>
+window.onerror = function(msg, url, line) {
+  document.getElementById("appMain").innerHTML = `<div class="card" style="color:#ef4444"><b>Error:</b> ${msg}<br><b>File:</b> ${url}<br><b>Line:</b> ${line}</div>`;
+};
+</script>
+
+
 <script src="data.js?v=5"></script>
 <script src="sim.js?v=5"></script>
 <script src="ui.js?v=5"></script>
