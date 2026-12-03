@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>Gridiron GM: Front Office</title>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+<header>
+  <div>
+    <div class="team-title" id="hdrTeamName">Loading...</div>
+    <div class="sub-meta" id="hdrMeta">Year 2026 • Week 1</div>
+  </div>
+  <div class="cap-pill" onclick="switchTab('finances')">
+    <div class="sub-meta">Cap Space</div>
+    <div class="cap-val" id="hdrCapSpace">$0.0M</div>
+  </div>
+</header>
+
+<main id="appMain"></main>
+
+<nav class="tab-bar">
+  <button class="tab-btn active" data-tab="hub" onclick="switchTab('hub')"><span>🏈</span>Hub</button>
+  <button class="tab-btn" data-tab="roster" onclick="switchTab('roster')"><span>📋</span>Roster</button>
+  <button class="tab-btn" data-tab="finances" onclick="switchTab('finances')"><span>💰</span>Cap/Org</button>
+  <button class="tab-btn" data-tab="draft" onclick="switchTab('draft')"><span>🎓</span>Draft</button>
+  <button class="tab-btn" data-tab="league" onclick="switchTab('league')"><span>🏆</span>League</button>
+</nav>
+
+<div class="modal-backdrop" id="modalBackdrop" onclick="closeModal(event)">
+  <div class="modal" id="modalContent" onclick="event.stopPropagation()"></div>
+</div>
+
+<script src="data.js"></script>
+<script src="sim.js"></script>
+<script src="ui.js"></script>
+</body>
+</html>
