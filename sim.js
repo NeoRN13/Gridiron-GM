@@ -1,0 +1,242 @@
+const PENALTY_TYPES = [
+  { name:"False Start", yds:5, side:"OFF", pos:["OL","WR","TE","RB"], trait:"discipline" },
+  { name:"Offensive Holding", yds:10, side:"OFF", pos:["OL","TE","WR"], trait:"technique" },
+  { name:"Defensive Pass Interference", yds:15, side:"DEF", pos:["CB","S","LB"], trait:"awareness" },
+  { name:"Roughing the Passer", yds:15, side:"DEF", pos:["DL","LB"], trait:"discipline" },
+  { name:"Defensive Offsides", yds:5, side:"DEF", pos:["DL","LB"], trait:"discipline" },
+  { name:"Illegal Contact", yds:5, side:"DEF", pos:["CB","S"], trait:"technique" }
+];
+
+function generateSchedule(teams) {
+  const weeks = [];
+  const ids = teams.map(t => t.id);
+  for (let w = 1; w <= 18; w++) {
+    const shuffled = [...ids].sort(() => Math.random() - 0.5);
+    const games = [];
+    for (let i = 0; i < 32; i += 2) {
+      games.push({ homeId: shuffled[i], awayId: shuffled[i+1], played: false, homeScore: 0, awayScore: 0, logs: [] });
+    }
+    weeks.push(games);
+  }
+  return weeks;
+}
+
+function getTeamUnitRatings(team) {
+  const active = team.roster.filter(p => p.squad === "ACTIVE");
+  const topAvg = (positions, count) => {
+    const pool = active.filter(p => positions.includes(p.pos)).sort((a,b) => b.ovr - a.ovr).slice(0, count);
+    return pool.length ? pool.reduce((s, p) => s + p.ovr, 0) / pool.length : 60;
+  };
+  const off = (topAvg(["QB"],1)*1.6 + topAvg(["RB"],1) + topAvg(["WR"],3) + topAvg(["TE"],1) + topAvg(["OL"],5)) / 5.6;
+  const def = (topAvg(["DL"],4) + topAvg(["LB"],3) + topAvg(["CB"],3) + topAvg(["S"],2)) / 4;
+  return {
+    off: Math.round(off + (team.staff.oc.rating - 75)*0.15 + (team.staff.hc.rating - 75)*0.1),
+    def: Math.round(def + (team.staff.dc.rating - 75)*0.15 + (team.staff.hc.rating - 75)*0.1)
+  };
+}
+
+function simSingleGame(game, isUserGame) {
+  const home = G.teams[game.homeId];
+  const away = G.teams[game.awayId];
+  const hRat = getTeamUnitRatings(home);
+  const aRat = getTeamUnitRatings(away);
+  let hScore = 0, aScore = 0;
+  const logs = [];
+
+  for (let d = 1; d <= 20; d++) {
+    const isHomeOff = d % 2 === 1;
+    const offTeam = isHomeOff ? home : away;
+    const defTeam = isHomeOff ? away : home;
+    const offPower = isHomeOff ? hRat.off + 2 : aRat.off;
+    const defPower = isHomeOff ? aRat.def : hRat.def;
+    const qtr = Math.ceil(d / 5);
+    let driveYds = rand(18, 45) + Math.round((offPower - defPower) * 0.8);
+
+    if (Math.random() < 0.28) {
+      const pen = pick(PENALTY_TYPES);
+      const guiltyTeam = pen.side === "OFF" ? offTeam : defTeam;
+      const candidates = guiltyTeam.roster.filter(p => p.squad === "ACTIVE" && pen.pos.includes(p.pos));
+      const offender = candidates.sort((a,b) => (a[pen.trait] + rand(0,35)) - (b[pen.trait] + rand(0,35)))[0];
+
+      if (offender) {
+        offender.stats.penalties += 1;
+        offender.stats.penYds += pen.yds;
+        if (pen.side === "OFF") driveYds -= pen.yds; else driveYds += pen.yds;
+        if (isUserGame) {
+          logs.push({
+            type: "PENALTY", qtr,
+            text: `Q${qtr}: ${pen.name} (${pen.yds} yds) on ${guiltyTeam.name} — `,
+            playerId: offender.id, playerName: `${offender.pos} ${offender.name}`, teamId: guiltyTeam.id
+          });
+        }
+      }
+    }
+
+    const roll = rand(1, 100) + (offPower - defPower);
+    if (roll > 68 && driveYds >= 42) {
+      if (isHomeOff) hScore += 7; else aScore += 7;
+      if (isUserGame) logs.push({ type:"SCORE", qtr, text:`Q${qtr}: ${offTeam.name} Touchdown drive (${Math.max(45, driveYds)} yds)!` });
+    } else if (roll > 46 && driveYds >= 28) {
+      if (isHomeOff) hScore += 3; else aScore += 3;
+      if (isUserGame) logs.push({ type:"SCORE", qtr, text:`Q${qtr}: ${offTeam.name} kicks a field goal.` });
+    }
+  }
+
+  if (hScore === aScore) {
+    if (Math.random() < 0.52) hScore += 3; else aScore += 3;
+    if (isUserGame) logs.push({ type:"SCORE", qtr:5, text:`OT: Sudden-death field goal decides the game!` });
+  }
+
+  game.played = true; game.homeScore = hScore; game.awayScore = aScore; game.logs = logs;
+  home.pf += hScore; home.pa += aScore;
+  away.pf += aScore; away.pa += hScore;
+  if (hScore > aScore) { home.wins++; away.losses++; } else { away.wins++; home.losses++; }
+
+  const ticketRev = round1((home.stadium.capacity * (0.78 + home.stadium.tier * 0.06) * (65 + home.stadium.tier * 25)) / 1000000);
+  home.cash = round1(home.cash + ticketRev);
+}
+
+function simWeek() {
+  const userTeam = G.teams[G.userTeamId];
+  const activeCount = userTeam.roster.filter(p => p.squad === "ACTIVE").length;
+  if (activeCount > 53) { alert(`Active roster is ${activeCount}/53. Cut or demote players first.`); return; }
+  const cap = getTeamCapInfo(userTeam);
+  if (cap.space < 0) { alert(`Over salary cap by ${fmtM(Math.abs(cap.space))}. Clear cap space first.`); return; }
+
+  if (G.week <= 18) {
+    G.schedule[G.week - 1].forEach(g => {
+      const isUser = g.homeId === G.userTeamId || g.awayId === G.userTeamId;
+      simSingleGame(g, isUser);
+      if (isUser) G.lastWeekLogs = g.logs;
+    });
+    G.week++;
+    if (G.week > 18) {
+      G.phase = "OFFSEASON";
+      processSeasonRolloverAndCap();
+    }
+  }
+  saveGame(); render();
+}
+
+function processSeasonRolloverAndCap() {
+  const revGrowth = 1 + (rand(50, 90) / 1000);
+  G.leagueRevenueIndex = round1(G.leagueRevenueIndex * revGrowth);
+  G.leagueBaseCap = round1(G.leagueBaseCap * revGrowth);
+
+  G.teams.forEach(t => {
+    const capInfo = getTeamCapInfo(t);
+    t.rolloverCap = Math.max(0, round1(capInfo.space));
+    t.deadCapCurrent = t.deadCapNext;
+    t.deadCapNext = 0;
+
+    // Pay staff salaries out of cash
+    const staffCost = round1(t.staff.hc.salary + t.staff.oc.salary + t.staff.dc.salary + t.staff.scouting.budget);
+    t.cash = round1(t.cash - staffCost);
+
+    t.roster = t.roster.filter(p => {
+      p.age += 1;
+      p.contract.yearsLeft -= 1;
+      const devBonus = (t.staff.hc.rating - 75) * 0.05;
+      if (p.age <= 25 && p.ovr < p.pot) p.ovr = Math.min(p.pot, Math.round(p.ovr + rand(1, 4) + devBonus));
+      else if (p.age >= 30) p.ovr = Math.max(45, p.ovr - rand(1, 4));
+      return p.contract.yearsLeft > 0;
+    });
+  });
+
+  G.draftClass = genDraftClass(G.year + 1);
+  G.draftPickIdx = 0;
+  G.news.unshift(`${G.year} Season Complete! League revenue grew ${((revGrowth-1)*100).toFixed(1)}%, raising the base cap to ${fmtM(G.leagueBaseCap)}. Unused cap rolled over!`);
+}
+
+function cutPlayer(playerId, postJune1 = false) {
+  const team = G.teams[G.userTeamId];
+  const idx = team.roster.findIndex(p => p.id === playerId);
+  if (idx === -1) return;
+  const p = team.roster[idx];
+  const dead = getCutDeadCap(p);
+
+  if (p.squad === "ACTIVE") {
+    if (postJune1 && p.contract.yearsLeft > 1) {
+      team.deadCapCurrent = round1(team.deadCapCurrent + dead.postJuneNow);
+      team.deadCapNext = round1(team.deadCapNext + dead.postJuneNext);
+    } else {
+      team.deadCapCurrent = round1(team.deadCapCurrent + dead.totalAccel);
+    }
+  }
+  team.roster.splice(idx, 1);
+  closeModal(); saveGame(); render();
+}
+
+function restructureContract(playerId) {
+  const team = G.teams[G.userTeamId];
+  const p = team.roster.find(x => x.id === playerId);
+  if (!p || p.contract.yearsLeft < 2 || p.contract.baseSalary <= 1.2) return;
+  const convertible = round1(p.contract.baseSalary - 1.1);
+  const spreadYrs = Math.min(5, p.contract.yearsLeft);
+  p.contract.baseSalary = 1.1;
+  p.contract.proratedBonus = round1(p.contract.proratedBonus + round1(convertible / spreadYrs));
+  closeModal(); saveGame(); render();
+}
+
+function toggleSquad(playerId) {
+  const team = G.teams[G.userTeamId];
+  const p = team.roster.find(x => x.id === playerId);
+  if (!p) return;
+  const activeCount = team.roster.filter(x => x.squad === "ACTIVE").length;
+  const psCount = team.roster.filter(x => x.squad === "PS").length;
+
+  if (p.squad === "PS") {
+    if (activeCount >= 53) { alert("Active roster is full (53/53)."); return; }
+    p.squad = "ACTIVE";
+    p.contract.baseSalary = Math.max(0.9, p.contract.baseSalary);
+  } else {
+    if (psCount >= 16) { alert("Practice Squad is full (16/16)."); return; }
+    if (p.contract.proratedBonus > 0) {
+      team.deadCapCurrent = round1(team.deadCapCurrent + p.contract.proratedBonus * p.contract.yearsLeft);
+      p.contract.proratedBonus = 0;
+    }
+    p.squad = "PS";
+    p.contract = { yearsLeft: 1, baseSalary: 0.3, proratedBonus: 0, originalYears: 1 };
+  }
+  closeModal(); saveGame(); render();
+}
+
+function upgradeStadium(type) {
+  const t = G.teams[G.userTeamId];
+  if (type === "REMODEL" && t.stadium.tier === 1) {
+    if (t.cash < 45) { alert("Need $45.0M in cash reserves for a major remodel."); return; }
+    t.cash = round1(t.cash - 45);
+    t.stadium.tier = 2;
+    t.stadium.capacity += 6500;
+    t.stadium.name = t.city + " Arena";
+    G.news.unshift(`${t.city} ${t.name} completed a $45M stadium remodel, boosting capacity and ticket revenue!`);
+  } else if (type === "NEW_DOME" && t.stadium.tier < 3) {
+    if (t.cash < 110) { alert("Need $110.0M in cash reserves to construct a new dome stadium."); return; }
+    t.cash = round1(t.cash - 110);
+    t.stadium.tier = 3;
+    t.stadium.capacity = 76000;
+    t.stadium.name = t.city + " Dome";
+    G.news.unshift(`${t.city} ${t.name} opened a state-of-the-art $110M Dome Stadium!`);
+  }
+  saveGame(); render();
+}
+
+function hireStaff(role) {
+  const t = G.teams[G.userTeamId];
+  const cost = role === "hc" ? 8.0 : 4.0;
+  if (t.cash < cost) { alert(`Need ${fmtM(cost)} cash to buy out and hire top staff.`); return; }
+  t.cash = round1(t.cash - cost);
+  t.staff[role] = {
+    name: pick(FIRST_NAMES) + " " + pick(LAST_NAMES),
+    rating: rand(80, 93),
+    salary: role === "hc" ? 8.5 : 3.8
+  };
+  saveGame(); render();
+}
+
+function upgradeScouting() {
+  const t = G.teams[G.userTeamId];
+  if (t.staff.scouting.level >= 5) return;
+  const cost = t.staff.scouting.level * 4.0;
+  if (t.cash < cost) { alert(`Need ${fmtM(cost)} cash to expand Scouting Dept.`); return; }
+  t.cash = round1(t.cash - cost);
