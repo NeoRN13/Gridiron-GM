@@ -17,7 +17,7 @@ Before finishing a change that touches names or visible league data:
 1. Search the repository for team, player, coach, and stadium name strings.
 2. Search for recognizable real names or real franchise nicknames.
 3. Add or update a focused test that fails if prohibited identities are introduced.
-4. Verify title screens, rosters, draft results, free agency, standings, news, save migrations, and UI rendering.
+4. Verify title screens, rosters, draft results, free agency, standings, news, save-slot reset behavior, and UI rendering.
 
 ## Project conventions
 
@@ -30,7 +30,7 @@ Before finishing a change that touches names or visible league data:
   - `style.css`: presentation.
   - `tests/season.test.js`: Node.js VM-based behavior and regression coverage.
 - Use plain JavaScript and existing global/helper patterns unless a change is substantial enough to justify a migration. Preserve browser compatibility.
-- Avoid changing save schema in place. Implement backward-compatible save migration and add a regression test for existing save slots.
+- Version save payloads with `SCHEMA_VERSION`. Current schema is v2: preserve v2 saves unchanged and discard saves without `schemaVersion === 2`; do not add legacy save migrations.
 - Keep DOM updates in `ui.js` and simulation/state mutations in `sim.js` or `data.js` helpers. Do not embed large business rules in HTML event handlers.
 - Preserve the 5-save-slot IndexedDB model, 53-player active roster, 16-player practice squad, salary cap, draft, free agency, and offseason flow unless the task explicitly changes them.
 - Use Node.js built-in test tools. The current validation command is `node --test tests/season.test.js`.
@@ -41,11 +41,10 @@ The league uses 32 original franchises from `TEAMS_DATA`. Team IDs 0-31 are stab
 
 - Fictional team catalog fields include city, nickname, abbreviation, conference, division, market size, primary/secondary colors, and stadium identity.
 - Player, prospect, and staff generation uses project-owned fictional name pools.
-- Existing saves are migrated by team ID rather than rewritten by display-name text. Migration preserves standings, roster membership, contracts, and league state while replacing team/stadium/staff/player identities.
-- The migration is guarded by `fictionalIdentityVersion` so names are not randomized repeatedly.
+- New saves use project-owned fictional identity pools for teams, staff, and generated players. Saves without schema v2 are reset rather than migrated.
 - Conference names are project-specific (`Federal` and `Continental`). Do not restore NFL conference abbreviations or real franchise identities.
 
-## After identity migration
+## Next gameplay feature
 
 The next gameplay feature should be a player-trading system, because it is a natural GM action and is not currently implemented in the repository. Its roadmap is:
 
