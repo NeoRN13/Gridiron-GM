@@ -123,6 +123,180 @@ test("initializes and persists a default GM profile without a creation modal", a
   assert.match(run("viewHub()"), /2026/);
 });
 
+test("staff hiring and buyouts use owner budget and cash without changing player cap", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  run(`G.phase = 'OFFSEASON'; G.offseasonStage = 'FREE_AGENCY'; generateStaffMarket();
+    globalThis.team = G.teams[G.userTeamId];
+    team.owner.archetype = 'Penny Pincher'; team.owner.annualStaffBudget = 100;
+    team.cash = 100; team.staff.hc.contractYears = 2;
+    globalThis.oldSalary = team.staff.hc.salary; globalThis.capBefore = getTeamCapInfo(team).totalUsed;`);
+  assert.equal(run("fireStaffMember(team.id, 'HC', 0)"), true);
+  assert.equal(run("team.cash"), run("round1(100 - oldSalary * 2)"));
+  assert.equal(run("team.owner.staffBuyouts"), run("round1(oldSalary * 2)"));
+  run("globalThis.candidate = G.staffCandidates.find(c => c.role === 'HC');");
+  run("team.owner.annualStaffBudget = getAnnualStaffCost(team.staff)");
+  assert.equal(run("hireStaffMember(team.id, 'HC', candidate.id)"), false);
+  run("team.owner.annualStaffBudget = 100; team.cash = 0");
+  assert.equal(run("hireStaffMember(team.id, 'HC', candidate.id)"), false);
+  run("team.cash = 100");
+  assert.equal(run("hireStaffMember(team.id, 'HC', candidate.id)"), true);
+  assert.equal(run("hireStaffMember(team.id, 'HC', candidate.id)"), false);
+  assert.equal(run("getTeamCapInfo(team).totalUsed"), run("capBefore"));
+  assert.equal(run("assignRegionalScout(team.id, 0, 'West')"), true);
+  assert.equal(run("assignRegionalScout(team.id, 0, 'Invalid')"), false);
+  assert.equal(run("team.staff.regionalScouts[0].assignedRegion"), "West");
+  await run("saveGame()");
+  const ids = run("G.staffCandidates.map(c => c.id).join(',')");
+  await run("loadSaveSlot(1)");
+  assert.equal(run("G.staffCandidates.map(c => c.id).join(',')"), ids);
+  assert.match(run("viewFinances()"), /Front Office \/ Owner/);
+  assert.doesNotMatch(run("viewFinances()"), /Upgrade \(\$8M\)/);
+});
+
+test("owner mandates, approval modifiers and firing job offers preserve franchise history", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  run(`G.phase='OFFSEASON'; G.offseasonStage='FREE_AGENCY';
+    globalThis.team=G.teams[G.userTeamId];
+    generateOwnerMandate(team, G.year+1);
+    globalThis.mandate=team.owner.mandate === 'Rebuild/Develop' ? 'Playoff Contender' : 'Rebuild/Develop';`);
+  assert.equal(run("overrideOwnerMandate(mandate)"), false);
+  run("G.gmProfile.unlockedSkills.push('approval_1')");
+  assert.ok(run("getGmModifier('mandateOverride')") > 0);
+  const approval = run("team.owner.approval");
+  assert.equal(run("overrideOwnerMandate(mandate)"), true);
+  assert.equal(run("team.owner.approval"), approval);
+  assert.equal(run("overrideOwnerMandate('Championship Run')"), false);
+  run(`team.owner.mandate='Championship Run'; team.owner.approval=22;
+    team.owner.seasonOpeningCash=team.cash+100; team.wins=0; team.losses=17;
+    team.owner.annualStaffBudget=0; G.gmOwner.approval=50;
+    G.champions.push({year:2025,teamId:1});
+    globalThis.history=G.champions; accountGmSeason();`);
+  assert.ok(run("team.owner.approval") < 20);
+  assert.equal(run("G.gmProfile.jobOffer.type"), "new-team");
+  assert.ok(run("G.gmProfile.jobOffer.teamIds.length") >= 3);
+  assert.equal(run("G.gmProfile.jobOffer.teamIds.includes(team.id)"), false);
+  assert.equal(run("acceptGmJobOffer(G.gmProfile.jobOffer.teamIds[0])"), true);
+  assert.equal(run("G.gmProfile.teamId"), run("G.userTeamId"));
+  assert.equal(run("G.champions === history && G.champions[0].year === 2025"), true);
+});
+
+test("CPU fills vacant required roles from persistent offseason staff market", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  run(`G.phase='OFFSEASON'; G.offseasonStage='FREE_AGENCY';
+    G.teams.filter(t => t.id !== G.userTeamId).forEach(t => {
+      t.staff.hc = null; t.cash = 200; t.owner.annualStaffBudget = 100; t.owner.staffBuyouts = 0;
+    }); generateStaffMarket(); fillCpuStaff();`);
+  assert.equal(run("G.teams.filter(t => t.id !== G.userTeamId).every(t => !!t.staff.hc)"), true);
+  assert.equal(run("G.staffCandidates.filter(c => c.role === 'HC').length"), 7);
+});
+
+test("staff candidates use unique fictional identities and CPU fills every required role", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  run(`G.phase='OFFSEASON'; G.offseasonStage='FREE_AGENCY';
+    G.teams.filter(t => t.id !== G.userTeamId).forEach(t => {
+      Object.values(STAFF_ROLES).filter(role => role.max === 1).forEach(role => { t.staff[role.key] = null; });
+      t.cash=200; t.owner.annualStaffBudget=100; t.owner.staffBuyouts=0;
+    }); generateStaffMarket();`);
+  assert.equal(run(`G.staffCandidates.every(c => {
+    const [first, last] = c.name.split(' ');
+    return FIRST_NAMES.includes(first) && LAST_NAMES.includes(last);
+  })`), true);
+  assert.equal(run("new Set(G.staffCandidates.map(c => c.name)).size"), run("G.staffCandidates.length"));
+  run("fillCpuStaff()");
+  assert.equal(run(`G.teams.filter(t => t.id !== G.userTeamId).every(t =>
+    Object.values(STAFF_ROLES).filter(role => role.max === 1).every(role => !!t.staff[role.key]))`), true);
+});
+
+test("owner approval rewards profitability and compliance and Businessman protects losses", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  run(`globalThis.team = G.teams[G.userTeamId];
+    team.owner.approval=60; team.owner.patience=5; team.owner.mandate='Rebuild/Develop';
+    team.owner.annualStaffBudget=100; team.owner.seasonOpeningCash=0; team.wins=8;
+    globalThis.budget=team.owner.annualStaffBudget; evaluateOwnerSeason(team);`);
+  assert.equal(run("team.owner.approval"), 79);
+  assert.equal(run("team.owner.annualStaffBudget"), 105);
+  run(`team.owner.approval=50; team.owner.mandate='Championship Run';
+    team.owner.annualStaffBudget=0; team.owner.seasonOpeningCash=team.cash+100;
+    delete team.owner.lastEvaluatedYear; G.gmProfile.unlockedSkills=[];
+    evaluateOwnerSeason(team); globalThis.unprotected=team.owner.approval;
+    team.owner.approval=50; delete team.owner.lastEvaluatedYear;
+    G.gmProfile.unlockedSkills=['approval_1']; evaluateOwnerSeason(team);`);
+  assert.ok(run("team.owner.approval > unprotected"));
+});
+
+test("owner policies control buyouts and permitted staff budget overages", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  run(`G.phase='OFFSEASON'; G.offseasonStage='FREE_AGENCY'; generateStaffMarket();
+    globalThis.team=G.teams[G.userTeamId]; team.cash=200;
+    team.owner.archetype='Big Spender'; team.owner.annualStaffBudget=100; team.owner.approval=50;
+    team.staff.oc.contractYears=2; globalThis.salary=team.staff.oc.salary;
+    fireStaffMember(team.id, 'OC', 0);
+    globalThis.candidate=G.staffCandidates.find(c => c.role === 'OC');
+    team.owner.annualStaffBudget=round1((getAnnualStaffCost(team.staff)+candidate.salary+team.owner.staffBuyouts)/1.05);`);
+  assert.equal(run("team.owner.staffBuyouts"), run("salary"));
+  assert.equal(run("hireStaffMember(team.id, 'OC', candidate.id)"), true);
+  assert.equal(run("team.owner.approval"), 47);
+});
+
+test("owner firing threshold is strictly below 20", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  run(`globalThis.team=G.teams[G.userTeamId]; team.owner.approval=20;
+    team.owner.lastEvaluatedYear=G.year; accountGmSeason();`);
+  assert.equal(run("G.gmProfile.jobOffer"), null);
+  run(`G.year++; team.owner.approval=19; team.owner.lastEvaluatedYear=G.year; accountGmSeason();`);
+  assert.equal(run("G.gmProfile.jobOffer.type"), "new-team");
+});
+
+test("rollover fills CPU staff expirations and refreshes the next-year market", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  run(`G.phase='OFFSEASON'; G.offseasonStage='FREE_AGENCY';
+    G.teams.forEach(t => Object.values(STAFF_ROLES).forEach(role => {
+      if (role.max === 1) t.staff[role.key].contractYears=1;
+    }));
+    processSeasonRolloverAndCap();`);
+  assert.equal(run(`G.teams.filter(t => t.id !== G.userTeamId).every(t =>
+    Object.values(STAFF_ROLES).filter(role => role.max === 1).every(role => !!t.staff[role.key]))`), true);
+  assert.equal(run("G.staffMarketYear"), run("G.year + 1"));
+  assert.equal(run("G.teams.every(t => t.owner.mandateYear === G.year + 1)"), true);
+  run("fillCpuStaff(true)");
+  assert.equal(run(`G.teams.every(t =>
+    Object.values(STAFF_ROLES).filter(role => role.max === 1).every(role => !!t.staff[role.key]))`), true);
+});
+
+test("owner support funds essential vacancies without bypassing cash or budget checks", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  run(`G.phase='OFFSEASON'; G.offseasonStage='FREE_AGENCY'; generateStaffMarket();
+    globalThis.team=G.teams[G.userTeamId]; team.staff.hc=null; team.cash=0;
+    team.owner.annualStaffBudget=0; team.owner.approval=50;
+    globalThis.candidate=G.staffCandidates.find(c => c.role==='HC');
+    globalThis.cap=getTeamCapInfo(team).totalUsed;`);
+  assert.equal(run("hireStaffMember(team.id, 'HC', candidate.id)"), false);
+  assert.equal(run("requestOwnerStaffSupport(team.id)"), true);
+  assert.ok(run("team.owner.staffAdvance") > 0);
+  assert.ok(run("team.owner.approval") < 50);
+  assert.equal(run("hireStaffMember(team.id, 'HC', candidate.id)"), true);
+  assert.ok(run("getAnnualStaffCost(team.staff) <= team.owner.annualStaffBudget"));
+  assert.equal(run("getTeamCapInfo(team).totalUsed"), run("cap"));
+  run(`globalThis.cpu=G.teams[0]; cpu.staff.hc=null; cpu.cash=0;
+    cpu.owner.annualStaffBudget=0; fillCpuStaff();`);
+  assert.ok(run("cpu.staff.hc !== null && cpu.owner.staffAdvance > 0"));
+  const debt = run("team.owner.staffAdvance");
+  const cash = run("team.cash");
+  const payroll = run("getAnnualStaffCost(team.staff)");
+  run("processSeasonRolloverAndCap()");
+  assert.equal(run("team.owner.staffAdvance"), 0);
+  assert.equal(run("team.cash"), Math.round((cash - payroll - debt) * 10) / 10);
+});
+
 test("new-franchise screen accepts a custom GM profile", async () => {
   const context = await createGame(false);
   const run = script => vm.runInContext(script, context);
@@ -165,7 +339,7 @@ test("accounts GM pay and bonuses once without changing team cash or salary cap"
   assert.equal(run("getTeamCapInfo(G.teams[G.userTeamId]).space"), cap);
   assert.equal(run("acceptGmJobOffer(G.userTeamId)"), true);
   run(`G.year++; G.playoffs = null; G.teams[G.userTeamId].wins = 0;
-    G.teams[G.userTeamId].losses = 17; G.gmOwner.approval = 25; accountGmSeason();`);
+    G.teams[G.userTeamId].losses = 17; G.teams[G.userTeamId].owner.approval = 10; accountGmSeason();`);
   assert.equal(run("G.gmProfile.personalNetWorth"), 6.65);
   assert.equal(run("G.gmProfile.personalLedger[1].bonus"), 0);
   assert.equal(run("G.gmProfile.jobOffer.type"), "new-team");
@@ -258,7 +432,7 @@ test("GM modifiers affect negotiation, scouting, roster fatigue and draft XP", a
   `);
   assert.equal(run("G.gmProfile.gmXp - xpBefore"), 20);
   run("G.teams[G.userTeamId].wins=10; G.teams[G.userTeamId].losses=7; accountGmSeason()");
-  assert.equal(run("G.gmOwner.approval"), 63);
+  assert.equal(run("G.gmOwner.approval"), run("G.teams[G.userTeamId].owner.approval"));
 });
 
 test("supports independent save slots and imports a v2 payload from the previous storage key", async () => {
@@ -352,7 +526,7 @@ test("initializes the v2 scheme, owner, staff, player, and team-specific scoutin
   assert.ok(["Man","Zone"].includes(data.schemes.coverageSpecialty));
   assert.ok(["Aggressive Return/Block","Field Position","Analytics Aggressive"]
     .includes(data.schemes.specialTeams));
-  assert.ok(["Win-Now","Patient Builder","Penny Pincher","Big Spender"].includes(data.owner.archetype));
+  assert.ok(["Win-Now Meddler","Patient Builder","Penny Pincher","Big Spender"].includes(data.owner.archetype));
   assert.equal(typeof data.owner.name, "string");
   assert.ok(data.owner.patience >= 1 && data.owner.patience <= 10);
   assert.ok(data.owner.approval >= 0 && data.owner.approval <= 100);
@@ -429,7 +603,7 @@ test("initializes the v2 scheme, owner, staff, player, and team-specific scoutin
     assert.ok(["Man","Zone"].includes(team.schemes.coverageSpecialty));
     assert.ok(["Aggressive Return/Block","Field Position","Analytics Aggressive"]
       .includes(team.schemes.specialTeams));
-    assert.ok(["Win-Now","Patient Builder","Penny Pincher","Big Spender"].includes(team.owner.archetype));
+    assert.ok(["Win-Now Meddler","Patient Builder","Penny Pincher","Big Spender"].includes(team.owner.archetype));
     assert.ok(team.owner.annualStaffBudget >= team.staffCost);
     assert.equal(team.interviewsRemaining, 15);
     ["hc","oc","dc","stCoord"].forEach(role => {
