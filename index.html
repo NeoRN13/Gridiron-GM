@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
 <title>Gridiron GM: Front Office</title>
-<link rel="stylesheet" href="style.css?v=2" />
+<link rel="stylesheet" href="style.css?v=3" />
 </head>
 <body>
 
@@ -24,6 +24,7 @@
 <nav class="tab-bar" id="appNav">
   <button class="tab-btn active" data-tab="hub" onclick="switchTab('hub')"><span>🏈</span>Hub</button>
   <button class="tab-btn" data-tab="roster" onclick="switchTab('roster')"><span>📋</span>Roster</button>
+  <button class="tab-btn" data-tab="free-agents" onclick="switchTab('free-agents')"><span>🤝</span>Free Agents</button>
   <button class="tab-btn" data-tab="stats" onclick="switchTab('stats')"><span>📊</span>Stats</button>
   <button class="tab-btn" data-tab="finances" onclick="switchTab('finances')"><span>💰</span>Cap/Org</button>
   <button class="tab-btn" data-tab="draft" onclick="switchTab('draft')"><span>🎓</span>Draft</button>
@@ -82,8 +83,8 @@ window.addEventListener("unhandledrejection", function(event) {
 </script>
 
 
-<script src="data.js?v=11"></script>
-<script src="sim.js?v=9"></script>
-<script src="ui.js?v=12"></script>
+<script src="data.js?v=13"></script>
+<script src="sim.js?v=11"></script>
+<script src="ui.js?v=14"></script>
 </body>
 </html>

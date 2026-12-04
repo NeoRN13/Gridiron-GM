@@ -1,6 +1,7 @@
 let currentTab = "hub";
 let rosterFilter = "ALL";
 let rosterSort = "ovr";
+let freeAgentPosFilter = "ALL";
 let draftPosFilter = "ALL";
 let statsScope = "TEAM"; // TEAM | LEAGUE
 let statsCat = "PASS";   // PASS | RUSH | REC | DEF | PEN
@@ -36,15 +37,18 @@ function jumpToPlayer(teamId, playerId) {
 
 function renderHeader() {
   const t = G.teams[G.userTeamId];
-  const cap = getTeamCapInfo(t);
+  const capSpace = G.phase === "CONTRACT_DECISIONS"
+    ? getProjectedTeamCapSpace(t)
+    : getTeamCapInfo(t).space;
   const playoffRounds = ["Wild Card", "Divisional", "Conference Championship", "League Championship"];
   const seasonStatus = G.phase === "REGULAR" ? `Week ${G.week}` :
-    G.phase === "POSTSEASON" ? playoffRounds[G.playoffs.currentRound] : "Offseason";
+    G.phase === "POSTSEASON" ? playoffRounds[G.playoffs.currentRound] :
+    G.phase === "CONTRACT_DECISIONS" ? "Expiring Contracts" : "Offseason";
   document.getElementById("hdrTeamName").textContent = `${t.city} ${t.name} (${t.wins}-${t.losses})`;
   document.getElementById("hdrMeta").textContent = `${G.year} • ${seasonStatus} • Cash ${fmtM(t.cash)}`;
   const capEl = document.getElementById("hdrCapSpace");
-  capEl.textContent = fmtM(cap.space);
-  capEl.className = "cap-val " + (cap.space < 0 ? "cap-neg" : "");
+  capEl.textContent = fmtM(capSpace);
+  capEl.className = "cap-val " + (capSpace < 0 ? "cap-neg" : "");
 }
 
 function render() {
@@ -59,11 +63,23 @@ function render() {
       if (!G) main.innerHTML = viewTitleScreen(slots);
     });
   }
+  if (G.phase === "CONTRACT_DECISIONS" && (G.pendingContractDecisions || []).length) {
+    currentTab = "free-agents";
+  }
+  document.querySelectorAll(".tab-btn").forEach(button => {
+    button.classList.toggle("active", button.dataset.tab === currentTab);
+    if (button.dataset.tab === "free-agents") {
+      button.innerHTML = G.phase === "CONTRACT_DECISIONS"
+        ? "<span>📝</span>Contracts"
+        : "<span>🤝</span>Free Agents";
+    }
+  });
   header.style.display = "";
   nav.style.display = "";
   renderHeader();
   if (currentTab === "hub") main.innerHTML = viewHub();
   else if (currentTab === "roster") main.innerHTML = viewRoster();
+  else if (currentTab === "free-agents") main.innerHTML = viewFreeAgents();
   else if (currentTab === "finances") main.innerHTML = viewFinances();
   else if (currentTab === "draft") main.innerHTML = viewDraft();
   else if (currentTab === "league") main.innerHTML = viewLeague();
@@ -81,6 +97,7 @@ function viewTitleScreen(slots) {
     const team = game.teams[game.userTeamId];
     const status = game.phase === "REGULAR" ? `Week ${game.week}` :
       game.phase === "POSTSEASON" ? ["Wild Card", "Divisional", "Conference Championship", "League Championship"][game.playoffs.currentRound] :
+      game.phase === "CONTRACT_DECISIONS" ? "Expiring Contracts" :
       "Offseason";
     return `
       <div class="save-slot">
@@ -139,6 +156,8 @@ async function loadSaveSlot(slotId) {
   activeSaveSlotId = slotId;
   G = slot.game;
   if (!Array.isArray(G.champions)) G.champions = [];
+  if (!Array.isArray(G.freeAgents)) G.freeAgents = [];
+  if (!Array.isArray(G.pendingContractDecisions)) G.pendingContractDecisions = [];
   if (typeof G.playoffs === "undefined") G.playoffs = null;
   if (!G.scheduleRulesVersion || G.scheduleRulesVersion < SCHEDULE_RULES_VERSION) {
     const hasPlayedGames = G.schedule.some(week => week.some(game => game.played));
@@ -212,11 +231,18 @@ function viewHub() {
         <div class="card-header"><span>${roundLabels[G.playoffs.currentRound]}</span><span class="badge">${matchup}</span></div>
         <button style="width:100%" onclick="simWeek()">Simulate ${roundLabels[G.playoffs.currentRound]} Games</button>
       </div>`;
+  } else if (G.phase === "CONTRACT_DECISIONS") {
+    nextMatchHtml = `
+      <div class="card">
+        <div class="card-header"><span>Expiring Contract Decisions</span><span class="badge">${G.pendingContractDecisions.length} remaining</span></div>
+        <p style="color:var(--muted);margin-top:0">Review each expiring player and either negotiate a new deal or release them to free agency. The offseason market opens after you decide.</p>
+        <button style="width:100%" onclick="switchTab('free-agents')">Review Expiring Players</button>
+      </div>`;
   } else {
     nextMatchHtml = `
       <div class="card">
         <div class="card-header"><span>Offseason Hub</span><span class="badge">${G.year + 1} Prep</span></div>
-        <p style="color:var(--muted);margin-top:0">Season complete! Cap rollover applied. Scout and draft rookies in the <b>Draft</b> tab or upgrade facilities in <b>Cap/Org</b>.</p>
+        <p style="color:var(--muted);margin-top:0">Season complete! Cap rollover applied. Re-sign players or negotiate with free agents, scout and draft rookies, or upgrade facilities before advancing.</p>
         <button style="width:100%" onclick="startNextRegularSeason()">Advance to ${G.year + 1} Week 1</button>
       </div>`;
   }
@@ -299,6 +325,152 @@ function viewRoster() {
       }).join("")}
     </div>
   `;
+}
+
+function viewFreeAgents() {
+  if (G.phase === "CONTRACT_DECISIONS") return viewContractDecisions();
+  const freeAgents = (G.freeAgents || [])
+    .filter(player => freeAgentPosFilter === "ALL" || player.pos === freeAgentPosFilter)
+    .sort((a, b) => b.ovr - a.ovr)
+    .slice(0, 60);
+  const positions = ["ALL", ...Object.keys(POS_TARGETS)];
+  const offSeason = G.phase === "OFFSEASON";
+  return `
+    <div class="card">
+      <div class="card-header"><span>${G.year} Free Agent Market</span><span class="badge">${(G.freeAgents || []).length} available</span></div>
+      <p class="sub-meta">${offSeason
+        ? "Players with expired contracts are available to re-sign or sign. Offers are evaluated against market value, team fit, and each player's priorities."
+        : "Negotiations open after the League Championship, when expiring contracts enter the market."}</p>
+      ${offSeason ? `
+        <select style="margin-bottom:8px" onchange="freeAgentPosFilter=this.value;render()">
+          ${positions.map(pos => `<option value="${pos}" ${freeAgentPosFilter===pos?"selected":""}>Position: ${pos}</option>`).join("")}
+        </select>
+        ${freeAgents.length ? freeAgents.map(player => {
+          const ask = getPlayerAskingTerms(player);
+          const preferences = getPlayerPreferences(player);
+          const preferenceLabels = [
+            ["winning", "Winning"], ["role", "Playing time"], ["market", "Market size"], ["loyalty", "Loyalty"]
+          ].sort((a, b) => preferences[b[0]] - preferences[a[0]]);
+          const isResigning = player.previousTeamId === G.userTeamId;
+          return `
+            <div class="row">
+              <div>
+                <b><span class="badge">${player.pos}</span> ${player.name}</b>
+                <div class="sub-meta">Age ${player.age} • OVR ${player.ovr} • Ask ${fmtM(ask.marketAav)}/yr • ${ask.years} years</div>
+                <div class="sub-meta">Priorities: ${preferenceLabels.slice(0, 2).map(item => item[1]).join(", ")}</div>
+              </div>
+              <button class="sm ${isResigning ? "success" : ""}" onclick="openFreeAgentNegotiationModal('${player.id}')">
+                ${isResigning ? "Re-sign" : "Negotiate"}
+              </button>
+            </div>`;
+        }).join("") : `<div class="sub-meta">No players are available at this position.</div>`}
+      ` : ""}
+    </div>
+  `;
+}
+
+function viewContractDecisions() {
+  const team = G.teams[G.userTeamId];
+  const expiringPlayers = G.pendingContractDecisions
+    .map(playerId => team.roster.find(player => player.id === playerId))
+    .filter(Boolean)
+    .sort((a, b) => b.ovr - a.ovr);
+  return `
+    <div class="card">
+      <div class="card-header">
+        <span>${G.year} Expiring Contracts</span>
+        <span class="badge">${expiringPlayers.length} decisions left</span>
+      </div>
+      <p class="sub-meta">Before free agency opens, decide whether to negotiate a new contract with each player or release them to the market.</p>
+      <div class="row"><span>Projected next-year cap space</span><b>${fmtM(getProjectedTeamCapSpace(team))}</b></div>
+    </div>
+    ${expiringPlayers.map(player => {
+      const preferences = getPlayerPreferences(player);
+      const topPriority = Object.keys(preferences).sort((a, b) => preferences[b] - preferences[a])[0];
+      const preferenceNames = { winning: "Winning", role: "Playing time", market: "Market size", loyalty: "Loyalty" };
+      const currentCapHit = player.squad === "PS"
+        ? 0.3
+        : player.contract.baseSalary + player.contract.proratedBonus;
+      const ask = player.squad === "PS" ? null : getPlayerAskingTerms(player);
+      return `
+        <div class="card">
+          <div class="row">
+            <div>
+              <b><span class="badge">${player.pos}</span> ${player.name} <span class="badge ${player.squad === "PS" ? "ps" : ""}">${player.squad}</span></b>
+              <div class="sub-meta">Age ${player.age} • ${player.contract.yearsLeft} year remaining</div>
+            </div>
+            <span class="badge ovr">${player.ovr}</span>
+          </div>
+          <div class="row"><span>Current cap hit</span><b>${fmtM(currentCapHit)}</b></div>
+          ${ask
+            ? `<div class="row"><span>Player's asking value</span><b>${fmtM(ask.marketAav)}/yr for about ${ask.years} years</b></div>`
+            : `<div class="row"><span>Practice squad contract</span><span>${fmtM(0.3)}/yr standard rate</span></div>`}
+          <div class="row"><span>Top priority</span><span>${preferenceNames[topPriority]}</span></div>
+          <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
+            ${player.squad === "PS"
+              ? `<button class="success" onclick="reSignPracticeSquadPlayer('${player.id}')">Keep on Practice Squad</button>`
+              : `<button class="success" onclick="openFreeAgentNegotiationModal('${player.id}', true)">Negotiate Re-signing</button>`}
+            <button class="danger" onclick="if(confirm('Release this player to free agency?'))releaseExpiringPlayer('${player.id}')">Release to Free Agency</button>
+          </div>
+        </div>`;
+    }).join("")}
+  `;
+}
+
+function openFreeAgentNegotiationModal(playerId, isExpiringPlayer = false) {
+  const player = isExpiringPlayer
+    ? G.teams[G.userTeamId].roster.find(candidate => candidate.id === playerId)
+    : (G.freeAgents || []).find(candidate => candidate.id === playerId);
+  if (!player) return;
+  const ask = getPlayerAskingTerms(player);
+  const isResigning = isExpiringPlayer || player.previousTeamId === G.userTeamId;
+  const preferenceNames = { winning: "Winning", role: "Playing time", market: "Market size", loyalty: "Loyalty" };
+  const preferences = getPlayerPreferences(player);
+  const priority = Object.keys(preferenceNames).sort((a, b) => preferences[b] - preferences[a])[0];
+  const milestone = getMilestoneDescription(player);
+  openModal(`
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+      <h3 style="margin:0">${player.name}</h3>
+      <span class="badge">${player.pos} • OVR ${player.ovr}</span>
+    </div>
+    <div class="card" style="background:var(--card-alt)">
+      <div class="row"><span>Player's asking value</span><b>${fmtM(ask.marketAav)}/yr</b></div>
+      <div class="row"><span>Preferred term</span><b>${ask.years} years</b></div>
+      <div class="row"><span>Top priority</span><b>${preferenceNames[priority]}</b></div>
+      <div class="row"><span>Milestone target</span><b>${milestone}</b></div>
+    </div>
+    <div class="grid-2">
+      <label>Years<input id="negYears" type="number" min="1" max="5" step="1" value="${ask.years}"></label>
+      <label>Base salary / year (M)<input id="negBaseSalary" type="number" min="0.1" step="0.1" value="${ask.baseSalary.toFixed(1)}"></label>
+      <label>Signing bonus (M)<input id="negSigningBonus" type="number" min="0" step="0.1" value="${ask.signingBonus.toFixed(1)}"></label>
+      <label>Playing-time incentive / year (M)<input id="negPlayingBonus" type="number" min="0" step="0.1" value="${ask.playingTimeBonus.toFixed(1)}"></label>
+      <label>Milestone incentive / year (M)<input id="negMilestoneBonus" type="number" min="0" step="0.1" value="${ask.milestoneBonus.toFixed(1)}"></label>
+    </div>
+    <p class="sub-meta">Playing-time incentive: 14 games. Milestone incentive: ${milestone}. Incentives are paid only when earned.</p>
+    <div id="negotiationFeedback" class="sub-meta" style="margin:8px 0"></div>
+    <div style="display:flex;flex-direction:column;gap:8px">
+      <button class="success" onclick="submitFreeAgentOffer('${player.id}')">${isResigning ? "Submit Re-signing Offer" : "Submit Contract Offer"}</button>
+      <button class="secondary" onclick="closeModal()">Cancel</button>
+    </div>
+  `);
+}
+
+function submitFreeAgentOffer(playerId) {
+  const offer = {
+    years: Number(document.getElementById("negYears").value),
+    baseSalary: Number(document.getElementById("negBaseSalary").value),
+    signingBonus: Number(document.getElementById("negSigningBonus").value),
+    playingTimeBonus: Number(document.getElementById("negPlayingBonus").value),
+    milestoneBonus: Number(document.getElementById("negMilestoneBonus").value)
+  };
+  const response = signFreeAgent(playerId, offer);
+  if (response.accepted) {
+    closeModal();
+    render();
+  } else {
+    const feedback = document.getElementById("negotiationFeedback");
+    if (feedback) feedback.textContent = response.reason;
+  }
 }
 
 function viewFinances() {
@@ -615,6 +787,8 @@ function openPlayerModal(playerId) {
   const canRestructure = p.squad === "ACTIVE" && p.contract.yearsLeft >= 2 && p.contract.baseSalary > 1.2;
   const spreadYrs = Math.min(5, p.contract.yearsLeft);
   const restructureSave = canRestructure ? round1((p.contract.baseSalary - 1.1) - ((p.contract.baseSalary - 1.1) / spreadYrs)) : 0;
+  const incentives = p.contract.incentives || {};
+  const hasIncentives = (incentives.playingTime || 0) > 0 || (incentives.milestone || 0) > 0;
 
   openModal(`
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
@@ -631,6 +805,7 @@ function openPlayerModal(playerId) {
       <div class="row"><span>Base Salary</span><b>${fmtM(p.contract.baseSalary)}</b></div>
       <div class="row"><span>Prorated Signing Bonus</span><b>${fmtM(p.contract.proratedBonus)}/yr</b></div>
       <div class="row"><span>Total Cap Hit</span><b>${fmtM(p.contract.baseSalary + p.contract.proratedBonus)}</b></div>
+      ${hasIncentives ? `<div class="row"><span>Conditional Incentives</span><span>${fmtM(incentives.playingTime || 0)} for 14 games • ${fmtM(incentives.milestone || 0)} for ${getMilestoneDescription(p)}</span></div>` : ""}
       <div class="row"><span>Standard Cut Dead Cap</span><span style="color:var(--red)">${fmtM(dead.totalAccel)} (Saves ${fmtM(dead.netSavingsNow)})</span></div>
       ${p.contract.yearsLeft > 1 && p.squad === "ACTIVE" ? `<div class="row"><span>Post-June 1 Cut Split</span><span>${fmtM(dead.postJuneNow)} now / ${fmtM(dead.postJuneNext)} next yr</span></div>` : ""}
     </div>

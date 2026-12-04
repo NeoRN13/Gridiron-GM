@@ -268,9 +268,7 @@ function buildNextPlayoffRound() {
     G.champions = G.champions || [];
     G.champions.unshift({ year: G.year, teamId: playoffs.championId });
     G.news.unshift(`${G.teams[playoffs.championId].city} ${G.teams[playoffs.championId].name} won the ${G.year} League Championship!`);
-    G.phase = "OFFSEASON";
-    G.week = 23;
-    processSeasonRolloverAndCap();
+    beginContractDecisions();
   }
 }
 
@@ -306,14 +304,264 @@ function simWeek() {
   saveGame(); render();
 }
 
-function processSeasonRolloverAndCap() {
+function getPlayerAskingTerms(player) {
+  const marketAav = getPlayerMarketAav(player);
+  const years = player.age >= 32 ? 1 : player.age >= 29 ? 2 : player.age <= 25 ? 4 : 3;
+  return {
+    years,
+    baseSalary: round1(marketAav * 0.82),
+    signingBonus: round1(marketAav * years * 0.18),
+    playingTimeBonus: round1(marketAav * 0.06),
+    milestoneBonus: round1(marketAav * 0.06),
+    marketAav
+  };
+}
+
+function getMilestoneDescription(player) {
+  const milestones = {
+    QB: "30 passing TDs",
+    RB: "8 total TDs",
+    WR: "8 receiving TDs",
+    TE: "8 receiving TDs",
+    DL: "10 sacks",
+    LB: "100 tackles",
+    CB: "4 interceptions",
+    S: "4 interceptions"
+  };
+  return milestones[player.pos] || "16 games played";
+}
+
+function getProjectedTeamCapSpace(team) {
+  const rollover = G.pendingSeasonRollover;
+  if (!rollover) return getTeamCapInfo(team).space;
+  const commitments = team.roster.reduce((total, player) => {
+    if (player.pendingRelease) return total;
+    if (player.squad === "ACTIVE") {
+      const contract = player.pendingContract || player.contract;
+      if (!player.pendingContract && player.contract.yearsLeft <= 1) return total;
+      return total + contract.baseSalary + contract.proratedBonus;
+    }
+    if (player.pendingContract) return total + 0.3;
+    return player.contract.yearsLeft > 1 ? total + 0.3 : total;
+  }, team.deadCapNext);
+  return round1(rollover.nextLeagueBaseCap + (rollover.rolloverCaps[team.id] || 0) - commitments);
+}
+
+function evaluateFreeAgentOffer(player, team, offer) {
+  const isResigning = G.phase === "CONTRACT_DECISIONS";
+  if (!isResigning && G.phase !== "OFFSEASON") {
+    return { accepted: false, reason: "Negotiations open after expiring-contract decisions." };
+  }
+  const playerIsAvailable = player && (isResigning
+    ? team.roster.some(candidate => candidate.id === player.id) &&
+      G.pendingContractDecisions.includes(player.id)
+    : G.freeAgents.some(candidate => candidate.id === player.id));
+  if (!player || !playerIsAvailable) {
+    return { accepted: false, reason: "This player is no longer available." };
+  }
+  if (isResigning && player.squad === "PS") {
+    return { accepted: false, reason: "Practice-squad contracts are renewed at the standard rate." };
+  }
+  if (!offer || typeof offer !== "object") {
+    return { accepted: false, reason: "Enter a valid contract offer." };
+  }
+  const money = [offer.baseSalary, offer.signingBonus, offer.playingTimeBonus, offer.milestoneBonus];
+  if (!Number.isInteger(offer.years) || offer.years < 1 || offer.years > 5 ||
+      money.some(amount => !Number.isFinite(amount) || amount < 0) || offer.baseSalary <= 0) {
+    return { accepted: false, reason: "Enter a valid contract term and non-negative offer amounts." };
+  }
+  if (!isResigning && team.roster.filter(p => p.squad === "ACTIVE").length >= 53) {
+    return { accepted: false, reason: "Your active roster is full. Create a roster spot before signing a player." };
+  }
+  const capHit = round1(offer.baseSalary + offer.signingBonus / offer.years);
+  const capSpace = isResigning ? getProjectedTeamCapSpace(team) : getTeamCapInfo(team).space;
+  if (capHit > capSpace) return { accepted: false, reason: `That offer adds ${fmtM(capHit)} to the cap, but only ${fmtM(capSpace)} is available.` };
+  if (offer.signingBonus > team.cash) return { accepted: false, reason: `The signing bonus exceeds your available cash of ${fmtM(team.cash)}.` };
+
+  const marketAav = getPlayerMarketAav(player);
+  const offerAav = offer.baseSalary + offer.signingBonus / offer.years +
+    (offer.playingTimeBonus + offer.milestoneBonus) * 0.5;
+  const preferences = getPlayerPreferences(player);
+  const gamesPlayed = Math.max(1, team.wins + team.losses);
+  const winRate = team.wins / gamesPlayed;
+  const positionDepth = team.roster.filter(p => p.id !== player.id && p.squad === "ACTIVE" && p.pos === player.pos).length;
+  const positionTarget = POS_TARGETS[player.pos] || 1;
+  const roleOpportunity = 1 - positionDepth / positionTarget;
+  const desired = getPlayerAskingTerms(player);
+  const score = 50 + ((offerAav / marketAav) - 1) * 80 +
+    ((preferences.winning - 50) / 50) * (winRate - 0.5) * 20 +
+    ((preferences.market - 50) / 50) * (team.marketSize - 1.2) * 12 +
+    ((preferences.role - 50) / 50) * roleOpportunity * 10 +
+    (isResigning || player.previousTeamId === team.id ? ((preferences.loyalty - 50) / 50) * 10 : 0) -
+    Math.abs(offer.years - desired.years) * 1.5;
+  return {
+    accepted: score >= 53,
+    score: round1(score),
+    capHit,
+    offerAav: round1(offerAav),
+    marketAav,
+    reason: score >= 53
+      ? "The player accepted your offer."
+      : "The player declined. Improve the guaranteed value, contract length, or fit with their priorities."
+  };
+}
+
+function signFreeAgent(playerId, offer) {
+  const team = G.teams[G.userTeamId];
+  const isResigning = G.phase === "CONTRACT_DECISIONS";
+  const player = isResigning
+    ? team.roster.find(candidate => candidate.id === playerId)
+    : G.freeAgents.find(candidate => candidate.id === playerId);
+  if (!player) return { accepted: false, reason: "This player is no longer available." };
+  const response = evaluateFreeAgentOffer(player, team, offer);
+  if (!response.accepted) return response;
+
+  team.cash = round1(team.cash - offer.signingBonus);
+  const contract = {
+    yearsLeft: offer.years,
+    originalYears: offer.years,
+    baseSalary: round1(offer.baseSalary),
+    proratedBonus: round1(offer.signingBonus / offer.years),
+    incentives: {
+      playingTime: round1(offer.playingTimeBonus),
+      milestone: round1(offer.milestoneBonus)
+    }
+  };
+  if (isResigning) {
+    player.pendingContract = contract;
+    G.pendingContractDecisions = G.pendingContractDecisions.filter(id => id !== playerId);
+    G.news.unshift(`${team.city} ${team.name} re-signed ${player.pos} ${player.name} to a ${offer.years}-year contract.`);
+    finishContractDecisions();
+  } else {
+    player.contract = contract;
+    player.squad = "ACTIVE";
+    team.roster.push(player);
+    G.freeAgents = G.freeAgents.filter(candidate => candidate.id !== playerId);
+    G.news.unshift(`${team.city} ${team.name} signed ${player.pos} ${player.name} to a ${offer.years}-year contract.`);
+  }
+  saveGame();
+  render();
+  return response;
+}
+
+function signAiFreeAgents() {
+  G.teams.filter(team => team.id !== G.userTeamId).forEach(team => {
+    Object.entries(POS_TARGETS).forEach(([position, target]) => {
+      while (team.roster.filter(player => player.squad === "ACTIVE" && player.pos === position).length < target) {
+        const capSpace = getTeamCapInfo(team).space;
+        if (capSpace < 0.9) break;
+        const available = G.freeAgents
+          .filter(player => player.pos === position && getPlayerMarketAav(player) <= capSpace)
+          .sort((a, b) => b.ovr - a.ovr);
+        let player = available[0];
+        if (player) {
+          const marketAav = getPlayerMarketAav(player);
+          G.freeAgents = G.freeAgents.filter(candidate => candidate.id !== player.id);
+          player.contract = { yearsLeft: 1, originalYears: 1, baseSalary: marketAav, proratedBonus: 0 };
+        } else {
+          player = genPlayer(position, false, "depth");
+          player.contract = { yearsLeft: 1, originalYears: 1, baseSalary: 0.9, proratedBonus: 0 };
+        }
+        player.squad = "ACTIVE";
+        team.roster.push(player);
+      }
+    });
+  });
+}
+
+function getEarnedIncentives(player) {
+  const incentives = player.contract.incentives || {};
+  const stats = ensureStats(player);
+  const milestoneHit = {
+    QB: stats.passTD >= 30,
+    RB: stats.rushTD + stats.recTD >= 8,
+    WR: stats.recTD >= 8,
+    TE: stats.recTD >= 8,
+    DL: stats.sacks >= 10,
+    LB: stats.tackles >= 100,
+    CB: stats.defInts >= 4,
+    S: stats.defInts >= 4
+  };
+  const earned = (stats.games >= 14 ? incentives.playingTime || 0 : 0) +
+    (milestoneHit[player.pos] === undefined
+      ? (stats.games >= 16 ? incentives.milestone || 0 : 0)
+      : (milestoneHit[player.pos] ? incentives.milestone || 0 : 0));
+  return round1(earned);
+}
+
+function beginContractDecisions() {
   const revGrowth = 1 + (rand(50, 90) / 1000);
+  const rolloverCaps = {};
+  G.teams.forEach(team => {
+    const earnedIncentives = team.roster.reduce((total, player) => total + getEarnedIncentives(player), 0);
+    rolloverCaps[team.id] = round1(Math.max(0, getTeamCapInfo(team).space - earnedIncentives));
+  });
+  G.pendingSeasonRollover = {
+    revGrowth,
+    nextLeagueBaseCap: round1(G.leagueBaseCap * revGrowth),
+    rolloverCaps
+  };
+  const userTeam = G.teams[G.userTeamId];
+  G.pendingContractDecisions = userTeam.roster
+    .filter(player => player.contract.yearsLeft === 1)
+    .map(player => player.id);
+  G.phase = "CONTRACT_DECISIONS";
+  G.week = 23;
+  if (!G.pendingContractDecisions.length) finishContractDecisions();
+}
+
+function finishContractDecisions() {
+  if (G.phase !== "CONTRACT_DECISIONS" || G.pendingContractDecisions.length) return false;
+  G.phase = "OFFSEASON";
+  processSeasonRolloverAndCap();
+  return true;
+}
+
+function releaseExpiringPlayer(playerId) {
+  if (G.phase !== "CONTRACT_DECISIONS" || !G.pendingContractDecisions.includes(playerId)) return false;
+  const team = G.teams[G.userTeamId];
+  const player = team.roster.find(candidate => candidate.id === playerId);
+  if (!player) return false;
+  player.pendingRelease = true;
+  G.pendingContractDecisions = G.pendingContractDecisions.filter(id => id !== playerId);
+  G.news.unshift(`${team.city} ${team.name} will release ${player.pos} ${player.name} to free agency.`);
+  finishContractDecisions();
+  saveGame();
+  render();
+  return true;
+}
+
+function reSignPracticeSquadPlayer(playerId) {
+  if (G.phase !== "CONTRACT_DECISIONS" || !G.pendingContractDecisions.includes(playerId)) return false;
+  const team = G.teams[G.userTeamId];
+  const player = team.roster.find(candidate => candidate.id === playerId);
+  if (!player || player.squad !== "PS") return false;
+  player.pendingContract = { yearsLeft: 1, originalYears: 1, baseSalary: 0.3, proratedBonus: 0 };
+  G.pendingContractDecisions = G.pendingContractDecisions.filter(id => id !== playerId);
+  G.news.unshift(`${team.city} ${team.name} retained ${player.pos} ${player.name} on the practice squad.`);
+  finishContractDecisions();
+  saveGame();
+  render();
+  return true;
+}
+
+function processSeasonRolloverAndCap() {
+  const pendingRollover = G.pendingSeasonRollover;
+  const revGrowth = pendingRollover ? pendingRollover.revGrowth : 1 + (rand(50, 90) / 1000);
   G.leagueRevenueIndex = round1(G.leagueRevenueIndex * revGrowth);
-  G.leagueBaseCap = round1(G.leagueBaseCap * revGrowth);
+  G.leagueBaseCap = pendingRollover
+    ? pendingRollover.nextLeagueBaseCap
+    : round1(G.leagueBaseCap * revGrowth);
+  G.freeAgents = G.freeAgents || [];
 
   G.teams.forEach(t => {
+    const earnedIncentives = round1(t.roster.reduce((total, player) => total + getEarnedIncentives(player), 0));
+    t.deadCapCurrent = round1(t.deadCapCurrent + earnedIncentives);
+    t.cash = round1(t.cash - earnedIncentives);
     const capInfo = getTeamCapInfo(t);
-    t.rolloverCap = Math.max(0, round1(capInfo.space));
+    t.rolloverCap = pendingRollover
+      ? pendingRollover.rolloverCaps[t.id] || 0
+      : Math.max(0, round1(capInfo.space));
     t.deadCapCurrent = t.deadCapNext;
     t.deadCapNext = 0;
 
@@ -322,17 +570,31 @@ function processSeasonRolloverAndCap() {
 
     t.roster = t.roster.filter(p => {
       p.age += 1;
-      p.contract.yearsLeft -= 1;
+      if (p.pendingContract) {
+        p.contract = p.pendingContract;
+        delete p.pendingContract;
+      } else {
+        p.contract.yearsLeft -= 1;
+      }
       const devBonus = (t.staff.hc.rating - 75) * 0.05;
       if (p.age <= 25 && p.ovr < p.pot) p.ovr = Math.min(p.pot, Math.round(p.ovr + rand(1, 4) + devBonus));
       else if (p.age >= 30) p.ovr = Math.max(45, p.ovr - rand(1, 4));
-      return p.contract.yearsLeft > 0;
+      if (p.pendingRelease) {
+        delete p.pendingRelease;
+        p.contract.yearsLeft = 0;
+      }
+      if (p.contract.yearsLeft > 0) return true;
+      p.previousTeamId = t.id;
+      G.freeAgents.push(p);
+      return false;
     });
   });
 
   G.draftClass = genDraftClass(G.year + 1);
   G.draftPickIdx = 0;
   G.news.unshift(`${G.year} Season Complete! League revenue grew ${((revGrowth-1)*100).toFixed(1)}%, raising the base cap to ${fmtM(G.leagueBaseCap)}. Unused cap rolled over!`);
+  G.pendingSeasonRollover = null;
+  G.pendingContractDecisions = [];
 }
 
 function cutPlayer(playerId, postJune1 = false) {
@@ -433,6 +695,7 @@ function upgradeScouting() {
 }
 
 function startNextRegularSeason() {
+  signAiFreeAgents();
   G.year += 1; G.week = 1; G.phase = "REGULAR";
   G.playoffs = null;
   G.teams.forEach(t => {

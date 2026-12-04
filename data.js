@@ -34,6 +34,7 @@ const TEAMS_DATA = [
 ];
 
 const POS_TARGETS = { QB:3, RB:4, WR:6, TE:3, OL:9, DL:8, LB:7, CB:6, S:4, K:1, P:1, LS:1 };
+const POSITION_MARKET_AAV = { QB:42, RB:15, WR:29, TE:20, OL:24, DL:26, LB:19, CB:25, S:17, K:4, P:3, LS:1.5 };
 const SCHEDULE_RULES_VERSION = 3;
 const MAX_SAVE_SLOTS = 5;
 const SAVE_DATABASE_NAME = "gridiron_gm_saves";
@@ -49,6 +50,27 @@ const rand = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
 const pick = arr => arr[Math.floor(Math.random() * arr.length)];
 const round1 = n => Math.round(n * 10) / 10;
 const fmtM = n => (n < 0 ? "-$" : "$") + Math.abs(n).toFixed(1) + "M";
+
+function getPlayerMarketAav(player) {
+  const positionValue = POSITION_MARKET_AAV[player.pos] || 2;
+  const ageFactor = player.age <= 25 ? 1.05 : player.age <= 28 ? 1 : player.age === 29 ? 0.9 :
+    player.age === 30 ? 0.8 : player.age === 31 ? 0.68 : player.age === 32 ? 0.56 : 0.45;
+  const capBase = G && G.pendingSeasonRollover
+    ? G.pendingSeasonRollover.nextLeagueBaseCap
+    : G && G.leagueBaseCap;
+  const capIndex = Number.isFinite(capBase) ? capBase / 255 : 1;
+  return round1(Math.max(0.9, positionValue * Math.pow(1.075, player.ovr - 90) * ageFactor * capIndex));
+}
+
+function getPlayerPreferences(player) {
+  const preferences = player.preferences || {};
+  return {
+    winning: Number.isFinite(preferences.winning) ? preferences.winning : 50,
+    role: Number.isFinite(preferences.role) ? preferences.role : 50,
+    market: Number.isFinite(preferences.market) ? preferences.market : 50,
+    loyalty: Number.isFinite(preferences.loyalty) ? preferences.loyalty : 50
+  };
+}
 
 function genPlayer(pos, isRookie = false, tier = "depth") {
   const age = isRookie ? rand(21, 23) : rand(22, 33);
@@ -73,6 +95,7 @@ function genPlayer(pos, isRookie = false, tier = "depth") {
     discipline: rand(45, 95),
     technique: rand(45, 95),
     awareness: rand(45, 95),
+    preferences: { winning: rand(0, 100), role: rand(0, 100), market: rand(0, 100), loyalty: rand(0, 100) },
     squad: "ACTIVE",
     contract: { yearsLeft: yrs, baseSalary: baseSal, proratedBonus: bonusPerYr, originalYears: yrs },
     stats: { games: 0, passAtt: 0, passCmp: 0, passYds: 0, passTD: 0, ints: 0, rushAtt: 0, rushYds: 0, rushTD: 0, recTargets: 0, rec: 0, recYds: 0, recTD: 0, tackles: 0, sacks: 0, defInts: 0, fumLost: 0, forcedFumbles: 0, penalties: 0, penYds: 0 }
@@ -438,7 +461,8 @@ function initNewLeague(userTeamIdx = 31) {
   G = {
     year: 2026, week: 1, phase: "REGULAR", userTeamId: userTeamIdx,
     scheduleRulesVersion: SCHEDULE_RULES_VERSION,
-    playoffs: null, champions: [],
+    playoffs: null, champions: [], freeAgents: [],
+    pendingContractDecisions: [], pendingSeasonRollover: null,
     leagueBaseCap: baseCap, leagueRevenueIndex: 1.0,
     teams, schedule: generateSchedule(teams),
     lastWeekLogs: [], draftClass: genDraftClass(2026), draftPickIdx: 0,
