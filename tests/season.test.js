@@ -121,7 +121,7 @@ test("supports independent save slots and migrates an existing single save", asy
 });
 
 test("confirms destructive save actions with an in-app modal", async () => {
-  const context = await createGame();
+  const context = await createGame(false);
   const run = script => vm.runInContext(script, context);
   await run("startNewGameInSlot(1, 31)");
   await run("saveWriteQueue");
@@ -213,6 +213,7 @@ test("previews negotiation cap and positional value and accumulates career stats
   const context = await createGame();
   const run = script => vm.runInContext(script, context);
   const previewAndComparison = JSON.parse(JSON.stringify(run(`
+    (() => {
     G.teams.forEach(team => { team.roster = []; });
     const player = genPlayer("TE", false, "depth");
     player.id = "negotiation_preview_player";
@@ -258,6 +259,7 @@ test("previews negotiation cap and positional value and accumulates career stats
       updatedCapHit: document.getElementById("negCapHit").textContent,
       updatedCapAfter: document.getElementById("negCapAfter").textContent
     };
+    })()
   `)));
   assert.deepEqual(previewAndComparison.preview, { capBefore: 300, capHit: 22, capAfter: 278 });
   assert.equal(previewAndComparison.comparison.averageCapHit, 14);
@@ -271,6 +273,7 @@ test("previews negotiation cap and positional value and accumulates career stats
   assert.match(previewAndComparison.modal, /Comparable average cap hit/);
 
   const careerTotals = JSON.parse(JSON.stringify(run(`
+    (() => {
     const player = genPlayer("TE", false, "depth");
     G.teams[0].roster = [player];
     player.stats.games = 17;
@@ -291,6 +294,7 @@ test("previews negotiation cap and positional value and accumulates career stats
         penYds: player.careerStats.penYds
       }
     };
+    })()
   `)));
   assert.deepEqual(careerTotals.firstSeason, { games: 17, penalties: 4, penYds: 30 });
   assert.deepEqual(careerTotals.afterSecondSeason, { games: 33, penalties: 6, penYds: 45 });
