@@ -7,6 +7,199 @@ const PENALTY_TYPES = [
   { name:"Illegal Contact", yds:5, side:"DEF", pos:["CB","S"], trait:"technique" }
 ];
 
+const OWNER_MANDATES = ["Rebuild/Develop", "Playoff Contender", "Championship Run"];
+
+function ownerPolicy(owner) {
+  return OWNER_POLICIES[owner.archetype === "Win-Now" ? "Win-Now Meddler" : owner.archetype];
+}
+
+function ensureFrontOffice() {
+  if (!Array.isArray(G.staffCandidates)) G.staffCandidates = [];
+  if (!Number.isInteger(G.staffCandidateNextId)) G.staffCandidateNextId = 1;
+  G.teams.forEach(team => {
+    if (!Number.isFinite(team.owner.seasonOpeningCash)) team.owner.seasonOpeningCash = team.cash;
+    if (!Number.isFinite(team.owner.staffBuyouts)) team.owner.staffBuyouts = 0;
+    if (!Number.isFinite(team.owner.staffAdvance)) team.owner.staffAdvance = 0;
+    if (!team.owner.mandate) generateOwnerMandate(team, G.phase === "OFFSEASON" ? G.year + 1 : G.year);
+  });
+}
+
+function generateOwnerMandate(team, year) {
+  const active = team.roster.filter(player => player.squad === "ACTIVE")
+    .sort((a, b) => b.ovr - a.ovr).slice(0, 22);
+  const ovr = active.length ? active.reduce((sum, player) => sum + player.ovr, 0) / active.length : 60;
+  let tier = ovr >= 82 ? 2 : ovr >= 75 ? 1 : 0;
+  if (team.owner.archetype === "Win-Now Meddler" || team.owner.archetype === "Win-Now") tier = Math.min(2, tier + 1);
+  if (team.owner.archetype === "Patient Builder") tier = Math.max(0, tier - 1);
+  team.owner.mandate = OWNER_MANDATES[tier];
+  team.owner.mandateYear = year;
+}
+
+function overrideOwnerMandate(mandate) {
+  const team = G.teams[G.userTeamId];
+  const owner = team.owner;
+  const year = G.year + 1;
+  if (G.phase !== "OFFSEASON" || getGmModifier("mandateOverride") <= 0 ||
+      owner.mandateYear !== year || owner.mandateOverrideYear === year ||
+      !OWNER_MANDATES.includes(mandate) || mandate === owner.mandate) return false;
+  owner.mandate = mandate;
+  owner.mandateOverrideYear = year;
+  return true;
+}
+
+function evaluateOwnerSeason(team) {
+  const owner = team.owner;
+  if (owner.lastEvaluatedYear === G.year) return;
+  const madePlayoffs = Boolean(G.playoffs && Object.values(G.playoffs.seeds).some(entries =>
+    entries.some(entry => entry.teamId === team.id)));
+  const champion = Boolean(G.playoffs && G.playoffs.championId === team.id);
+  const met = owner.mandate === "Championship Run" ? champion :
+    owner.mandate === "Playoff Contender" ? madePlayoffs : team.wins >= 6;
+  const earnedIncentives = team.roster.reduce((sum, player) => sum + getEarnedIncentives(player), 0);
+  const profitable = team.cash - getAnnualStaffCost(team.staff) - earnedIncentives -
+    owner.staffAdvance >= owner.seasonOpeningCash;
+  const compliant = getAnnualStaffCost(team.staff) + owner.staffBuyouts <= owner.annualStaffBudget;
+  const modifier = team.id === G.userTeamId ? getGmModifier("approval") : 0;
+  const rewardMultiplier = 1 + modifier / 20;
+  const protectionMultiplier = Math.max(0.5, 1 - modifier / 40);
+  const mandateChange = met ? 12 : -(14 - owner.patience);
+  const changes = [mandateChange, profitable ? 4 : -4, compliant ? 3 : -8];
+  const change = changes.reduce((sum, value) =>
+    sum + value * (value > 0 ? rewardMultiplier : protectionMultiplier), 0);
+  owner.approval = Math.max(0, Math.min(100, Math.round(owner.approval + change)));
+  if (owner.approval >= 75) owner.annualStaffBudget = round1(owner.annualStaffBudget * 1.05);
+  owner.lastEvaluatedYear = G.year;
+}
+
+function generateStaffMarket() {
+  const usedNames = new Set(G.teams.flatMap(team => [
+    team.owner.name, team.staff.hc && team.staff.hc.name, team.staff.oc && team.staff.oc.name,
+    team.staff.dc && team.staff.dc.name, team.staff.stCoord && team.staff.stCoord.name,
+    team.staff.headPhysio && team.staff.headPhysio.name, team.staff.headScout && team.staff.headScout.name,
+    ...team.staff.assistantPhysios.map(member => member.name),
+    ...team.staff.regionalScouts.map(member => member.name)
+  ]));
+  const names = FIRST_NAMES.flatMap(first => LAST_NAMES.map(last => `${first} ${last}`))
+    .filter(name => !usedNames.has(name));
+  const minimumSalary = {
+    "HC":5.5, "OC":2, "DC":2, "ST Coord":1.2,
+    "Head Physio":0.8, "Assistant Physio":0.8, "Head Scout":0.5, "Regional Scout":0.5
+  };
+  G.staffCandidates = [];
+  Object.entries(STAFF_ROLES).forEach(([role, config]) => {
+    for (let index = 0; index < 38; index++) {
+      if (!names.length) throw new Error("Not enough unique fictional staff names for the hiring market.");
+      const member = ["hc","oc","dc","stCoord"].includes(config.key) ? createCoachStaff(config.key) :
+        role.includes("Physio") ? createMedicalStaff() : createScoutStaff(null);
+      if (index < 32) {
+        member.salary = minimumSalary[role];
+        member.rating = Math.min(member.rating, 70);
+      }
+      member.name = names.splice(rand(0, names.length - 1), 1)[0];
+      member.id = G.staffCandidateNextId++;
+      member.role = role;
+      member.preferredScheme = member.preferredScheme || pick(TEAM_SCHEMES.offense);
+      member.personnelPrefs = member.personnelPrefs || createPersonnelPreferences();
+      member.specialty = member.rehabSpecialty || member.positionSpecialty || member.preferredScheme;
+      G.staffCandidates.push(member);
+    }
+  });
+  G.staffMarketYear = G.year + 1;
+}
+
+function hireStaffMember(teamId, role, candidateId) {
+  const team = G.teams[teamId];
+  const config = STAFF_ROLES[role];
+  const candidate = G.staffCandidates && G.staffCandidates.find(member => member.id === candidateId && member.role === role);
+  if (G.phase !== "OFFSEASON" || !team || !config || !candidate) return false;
+  const slots = config.max > 1 ? team.staff[config.key] : (team.staff[config.key] ? [team.staff[config.key]] : []);
+  if (slots.length >= config.max) return false;
+  const payroll = round1(getAnnualStaffCost(team.staff) + candidate.salary);
+  const policy = ownerPolicy(team.owner);
+  if (!policy || payroll + team.owner.staffBuyouts > round1(team.owner.annualStaffBudget * policy.overBudget) ||
+      team.cash < payroll) return false;
+  if (payroll + team.owner.staffBuyouts > team.owner.annualStaffBudget) {
+    team.owner.approval = Math.max(0, team.owner.approval - 3);
+  }
+  const member = { ...candidate };
+  delete member.id;
+  delete member.role;
+  if (role === "Regional Scout") member.assignedRegion =
+    STAFF_REGIONS.find(region => !slots.some(scout => scout.assignedRegion === region)) || STAFF_REGIONS[0];
+  if (config.max > 1) team.staff[config.key].push(member);
+  else team.staff[config.key] = member;
+  G.staffCandidates.splice(G.staffCandidates.indexOf(candidate), 1);
+  return true;
+}
+
+function fireStaffMember(teamId, role, slotIndex = 0) {
+  const team = G.teams[teamId];
+  const config = STAFF_ROLES[role];
+  if (G.phase !== "OFFSEASON" || !team || !config || !Number.isInteger(slotIndex) ||
+      slotIndex < 0 || (config.max === 1 && slotIndex !== 0)) return false;
+  const member = config.max > 1 ? team.staff[config.key][slotIndex] : team.staff[config.key];
+  if (!member) return false;
+  const policy = ownerPolicy(team.owner);
+  if (!policy) return false;
+  const buyout = round1(member.salary * Math.max(0, member.contractYears) * policy.buyout);
+  if (team.cash < buyout || getAnnualStaffCost(team.staff) - member.salary + team.owner.staffBuyouts + buyout >
+      round1(team.owner.annualStaffBudget * policy.overBudget)) return false;
+  team.cash = round1(team.cash - buyout);
+  team.owner.staffBuyouts = round1(team.owner.staffBuyouts + buyout);
+  if (getAnnualStaffCost(team.staff) - member.salary + team.owner.staffBuyouts > team.owner.annualStaffBudget) {
+    team.owner.approval = Math.max(0, team.owner.approval - 3);
+  }
+  if (config.max > 1) team.staff[config.key].splice(slotIndex, 1);
+  else team.staff[config.key] = null;
+  return true;
+}
+
+function assignRegionalScout(teamId, slotIndex, region) {
+  const team = G.teams[teamId];
+  if (!team || !Number.isInteger(slotIndex) || !team.staff.regionalScouts[slotIndex] ||
+      !STAFF_REGIONS.includes(region)) return false;
+  team.staff.regionalScouts[slotIndex].assignedRegion = region;
+  return true;
+}
+
+function requestOwnerStaffSupport(teamId) {
+  const team = G.teams[teamId];
+  if (G.phase !== "OFFSEASON" || !team) return false;
+  const vacancies = Object.entries(STAFF_ROLES).filter(([, config]) => config.max === 1 && !team.staff[config.key]);
+  if (!vacancies.length) return false;
+  let payroll = getAnnualStaffCost(team.staff);
+  for (const [role] of vacancies) {
+    const candidates = G.staffCandidates.filter(candidate => candidate.role === role)
+      .sort((a, b) => a.salary - b.salary);
+    if (!candidates.length) return false;
+    payroll = round1(payroll + candidates[0].salary);
+  }
+  const requiredBudget = round1(payroll + team.owner.staffBuyouts);
+  const advance = round1(Math.max(0, payroll - team.cash));
+  if (!advance && requiredBudget <= team.owner.annualStaffBudget) return false;
+  team.owner.annualStaffBudget = Math.max(team.owner.annualStaffBudget, requiredBudget);
+  team.owner.staffAdvance = round1(team.owner.staffAdvance + advance);
+  team.cash = round1(team.cash + advance);
+  const penalty = { "Big Spender":2, "Patient Builder":3, "Win-Now Meddler":4, "Win-Now":4, "Penny Pincher":5 };
+  team.owner.approval = Math.max(0, team.owner.approval - penalty[team.owner.archetype]);
+  G.news.unshift(`${team.city}'s owner approved essential staff funding: ${fmtM(advance)} repayable at season end.`);
+  return true;
+}
+
+function fillCpuStaff(includeUser = false) {
+  G.teams.filter(team => includeUser || team.id !== G.userTeamId).forEach(team => {
+    Object.entries(STAFF_ROLES).filter(([, config]) => config.max === 1).forEach(([role, config]) => {
+      if (team.staff[config.key]) return;
+      const candidates = G.staffCandidates.filter(candidate => candidate.role === role)
+        .sort((a, b) => a.salary - b.salary);
+      if (!candidates.some(candidate => hireStaffMember(team.id, role, candidate.id)) &&
+          team.id !== G.userTeamId && requestOwnerStaffSupport(team.id)) {
+        candidates.some(candidate => hireStaffMember(team.id, role, candidate.id));
+      }
+    });
+  });
+}
+
 function awardGmXp(amount) {
   ensureGmCareer();
   const gm = G.gmProfile;
@@ -57,15 +250,17 @@ function retireGm(selectedSkills) {
   const protege = gm.protege;
   const oldInterviews = Math.floor(getGmModifier("interviews"));
   G.gmLineage.push(JSON.parse(JSON.stringify(gm)));
-  const next = createGmProfile({ name:protege.name, age:protege.age, background:protege.background, generation:gm.generation + 1 });
+  const next = createGmProfile({ name:protege.name, age:protege.age, background:protege.background,
+    generation:gm.generation + 1, teamId:G.userTeamId });
   next.personalNetWorth = Math.round(gm.personalNetWorth * 50) / 100;
   next.lastAccountedYear = gm.lastAccountedYear;
+  next.jobOffer = gm.jobOffer;
   next.legacyPerks = selectedSkills.slice();
   selectedSkills.forEach(key => { next.legacyStrength[key] = Math.min(1, protege.mentorshipYears / 5); });
   G.gmProfile = next;
   G.teams[G.userTeamId].interviewsRemaining = Math.max(0, G.teams[G.userTeamId].interviewsRemaining +
     Math.floor(getGmModifier("interviews")) - oldInterviews);
-  G.gmOwner.approval = 50;
+  G.gmOwner.approval = G.teams[G.userTeamId].owner.approval;
   G.news.unshift(`${next.name} begins generation ${next.generation} as general manager.`);
   return true;
 }
@@ -76,10 +271,13 @@ function acceptGmJobOffer(teamId) {
   if (!offer || !offer.teamIds.includes(teamId)) return false;
   const changedTeam = G.userTeamId !== teamId;
   G.userTeamId = teamId;
+  gm.teamId = teamId;
   if (changedTeam) G.teams[teamId].interviewsRemaining += Math.floor(getGmModifier("interviews"));
   gm.contract = { ...offer.contract };
   gm.jobOffer = null;
-  G.gmOwner.approval = 50;
+  G.gmOwner.approval = G.teams[teamId].owner.approval;
+  G.gmOwner.directive = G.teams[teamId].owner.mandate;
+  if (changedTeam && G.phase === "OFFSEASON") fillCpuStaff();
   if (changedTeam && G.phase === "OFFSEASON" && G.offseasonStage === "DRAFT") {
     G.draftTradeOffers = [];
     if (!simulateAIDraftPicks()) throw new Error("Unable to advance the draft after changing GM jobs.");
@@ -89,9 +287,11 @@ function acceptGmJobOffer(teamId) {
 
 function accountGmSeason() {
   ensureGmCareer();
+  ensureFrontOffice();
   const gm = G.gmProfile;
   if (gm.lastAccountedYear === G.year) return false;
   const team = G.teams[G.userTeamId];
+  G.teams.forEach(evaluateOwnerSeason);
   const playoffGames = G.playoffs ? G.playoffs.rounds.flat().filter(game =>
     game.played && (game.homeId === team.id || game.awayId === team.id)) : [];
   const playoffWins = playoffGames.filter(game => game.winnerId === team.id).length;
@@ -111,12 +311,12 @@ function accountGmSeason() {
   gm.careerStats.seasons++;
   const directiveMet = team.wins >= 9;
   awardGmXp(team.wins * 10 + (directiveMet ? 30 : 0));
-  G.gmOwner.approval = Math.max(0, Math.min(100, Math.round(G.gmOwner.approval +
-    (team.wins - team.losses) * 2 + (directiveMet ? 5 : -5) + (champion ? 15 : 0) + getGmModifier("approval"))));
+  G.gmOwner.approval = team.owner.approval;
+  G.gmOwner.directive = team.owner.mandate;
   gm.age++;
   if (gm.protege) { gm.protege.age++; gm.protege.mentorshipYears++; }
   gm.lastAccountedYear = G.year;
-  if (G.gmOwner.approval <= 20) {
+  if (team.owner.approval < 20) {
     gm.jobOffer = { type:"new-team", teamIds:G.teams.filter(t => t.id !== team.id).slice(0, 3).map(t => t.id),
       contract:{ annualSalary:1.5, yearsRemaining:3, playoffBonus:0.5, champBonus:1 } };
   } else if (gm.contract.yearsRemaining === 0) {
@@ -142,8 +342,8 @@ function getTeamUnitRatings(team) {
     ? ((team.gmRosterMorale === undefined ? 50 : team.gmRosterMorale) - 50) / 10 -
       (team.gmRosterFatigue || 0) / 5 : 0;
   return {
-    off: Math.round(off + (team.staff.oc.rating - 75)*0.15 + (team.staff.hc.rating - 75)*0.1 + careerBoost),
-    def: Math.round(def + (team.staff.dc.rating - 75)*0.15 + (team.staff.hc.rating - 75)*0.1 + careerBoost)
+    off: Math.round(off + ((team.staff.oc ? team.staff.oc.rating : 60) - 75)*0.15 + ((team.staff.hc ? team.staff.hc.rating : 60) - 75)*0.1 + careerBoost),
+    def: Math.round(def + ((team.staff.dc ? team.staff.dc.rating : 60) - 75)*0.15 + ((team.staff.hc ? team.staff.hc.rating : 60) - 75)*0.1 + careerBoost)
   };
 }
 
@@ -1263,7 +1463,8 @@ function processSeasonRolloverAndCap() {
     t.deadCapNext = 0;
 
     const staffCost = getAnnualStaffCost(t.staff);
-    t.cash = round1(t.cash - staffCost);
+    t.cash = round1(t.cash - staffCost - t.owner.staffAdvance);
+    t.owner.staffAdvance = 0;
 
     t.roster = t.roster.filter(p => {
       p.age += 1;
@@ -1279,7 +1480,7 @@ function processSeasonRolloverAndCap() {
         p.contract.guaranteedAmount = round1(Math.max(0,
           p.contract.guaranteedAmount - annualGuarantee));
       }
-      const devBonus = (t.staff.hc.rating - 75) * 0.05;
+      const devBonus = ((t.staff.hc ? t.staff.hc.rating : 60) - 75) * 0.05;
       const developmentBonus = { Elite: 2, High: 1, Normal: 0, Limited: -1 }[p.developmentTrait] || 0;
       if (p.age <= 25 && p.ovr < p.pot) {
         p.ovr = Math.min(p.pot, Math.round(p.ovr + rand(1, 4) + devBonus + developmentBonus));
@@ -1295,6 +1496,22 @@ function processSeasonRolloverAndCap() {
       return false;
     });
   });
+
+  G.teams.forEach(team => {
+    Object.values(STAFF_ROLES).forEach(config => {
+      if (config.max === 1) {
+        const member = team.staff[config.key];
+        if (member && --member.contractYears <= 0) team.staff[config.key] = null;
+      } else {
+        team.staff[config.key] = team.staff[config.key].filter(member => --member.contractYears > 0);
+      }
+    });
+    team.owner.staffBuyouts = 0;
+    team.owner.seasonOpeningCash = team.cash;
+    generateOwnerMandate(team, G.year + 1);
+  });
+  generateStaffMarket();
+  fillCpuStaff();
 
   if (!Array.isArray(G.draftClass) || !G.draftClass.length) {
     G.draftClass = genDraftClass(G.year + 1);
@@ -1408,23 +1625,15 @@ function upgradeStadium(type) {
   saveGame(); render();
 }
 
-function hireStaff(role) {
-  const t = G.teams[G.userTeamId];
-  if (!["hc","oc","dc"].includes(role)) return;
-  const cost = role === "hc" ? 8.0 : 4.0;
-  if (t.cash < cost) { alert(`Need ${fmtM(cost)} cash to buy out and hire top staff.`); return; }
-  t.cash = round1(t.cash - cost);
-  t.staff[role] = createCoachStaff(role);
-  t.staff[role].rating = rand(80, 93);
-  t.staff[role].salary = role === "hc" ? 8.5 : 3.8;
-  saveGame(); render();
-}
-
 function upgradeScouting() {
   const t = G.teams[G.userTeamId];
   if (t.staff.scouting.level >= 5) return;
   const cost = t.staff.scouting.level * 4.0;
   if (t.cash < cost) { alert(`Need ${fmtM(cost)} cash to expand Scouting Dept.`); return; }
+  if (getAnnualStaffCost(t.staff) + 1.5 + t.owner.staffBuyouts > t.owner.annualStaffBudget ||
+      t.cash - cost < getAnnualStaffCost(t.staff) + 1.5) {
+    alert("Insufficient owner staff budget or cash for the expanded scouting department."); return;
+  }
   t.cash = round1(t.cash - cost);
   t.staff.scouting.level += 1;
   t.staff.scouting.budget = round1(t.staff.scouting.budget + 1.5);
@@ -1438,6 +1647,13 @@ function startNextRegularSeason() {
     return false;
   }
   const userTeam = G.teams[G.userTeamId];
+  fillCpuStaff(true);
+  const incomplete = G.teams.find(team => Object.values(STAFF_ROLES).some(config =>
+    config.max === 1 && !team.staff[config.key]));
+  if (incomplete) {
+    alert(`${incomplete.city} must fill every required staff role before the season starts.`);
+    return false;
+  }
   const activeCount = userTeam.roster.filter(player => player.squad === "ACTIVE").length;
   if (activeCount > 53) {
     alert(`Active roster is ${activeCount}/53. Cut or demote players before Week 1.`);

@@ -11,6 +11,7 @@ let scheduleTeamId = null;
 let newGameTeamId = 31;
 let newSaveSlotId = 1;
 let pendingConfirmationAction = null;
+let staffMarketFilter = "ALL";
 
 
 function switchTab(tab) {
@@ -189,7 +190,7 @@ async function startNewGameInSlot(slotId, teamId) {
   }
   activeSaveSlotId = slotId;
   await initNewLeague(teamId);
-  G.gmProfile = createGmProfile(details);
+  G.gmProfile = createGmProfile({ ...details, teamId });
   await saveGame();
   currentTab = "hub";
   render();
@@ -205,6 +206,9 @@ async function loadSaveSlot(slotId) {
   activeSaveSlotId = slotId;
   G = slot.game;
   ensureGmCareer();
+  const needsStaffMarket = !Array.isArray(G.staffCandidates) && G.phase === "OFFSEASON";
+  ensureFrontOffice();
+  if (needsStaffMarket) generateStaffMarket();
   if (!Array.isArray(G.champions)) G.champions = [];
   if (!Array.isArray(G.freeAgents)) G.freeAgents = [];
   if (!Array.isArray(G.pendingContractDecisions)) G.pendingContractDecisions = [];
@@ -344,9 +348,9 @@ function viewGmOffice() {
     <p>Career: ${gm.careerStats.wins}-${gm.careerStats.losses}, ${gm.careerStats.playoffWins} playoff wins, ${gm.careerStats.championships} championships, ${gm.careerStats.seasons} seasons</p>
     <p>Personal net worth: <b>${formatGmMoney(gm.personalNetWorth)}</b> (separate from franchise cash and player cap)</p>
     <p>Contract: ${fmtM(contract.annualSalary)}/year, ${contract.yearsRemaining} years remaining; playoff ${fmtM(contract.playoffBonus)}, championship ${fmtM(contract.champBonus)}. Salary overhead: ${GM_PERSONAL_OVERHEAD_RATE * 100}%.</p>
-    <p>Level ${gm.gmLevel} • XP ${gm.gmXp}/${gm.gmLevel * 100} • ${gm.skillPoints} skill points • Owner approval ${G.gmOwner.approval}/100</p>
+    <p>Level ${gm.gmLevel} • XP ${gm.gmXp}/${gm.gmLevel * 100} • ${gm.skillPoints} skill points • Owner approval ${team.owner.approval}/100</p>
     <p>Roster morale ${Math.round(team.gmRosterMorale === undefined ? 50 : team.gmRosterMorale)}/100 • Fatigue ${(team.gmRosterFatigue || 0).toFixed(1)}/10</p>
-    <p>Owner directive: ${G.gmOwner.directive}. Earn XP from wins, draft hits (75+ OVR), and completed directives.</p>
+    <p>Owner mandate: ${escapeGmText(team.owner.mandate)}. Earn XP from wins, draft hits (75+ OVR), and a nine-win season.</p>
     <p>Legacy perks: ${gm.legacyPerks.length ? gm.legacyPerks.map(key => `${escapeGmText(key)} (${Math.round((gm.legacyStrength[key] || 0) * 100)}%)`).join(", ") : "None"}</p></div>
     ${offers}<div class="card"><h2>Personal ledger</h2>${ledger || "<p>No transactions yet.</p>"}</div><h2>Skill Tree</h2>${branches}
     <div class="card"><h2>Protégé &amp; Succession</h2>${protege}${succession}
@@ -873,26 +877,110 @@ function viewFinances() {
         ${t.stadium.tier < 3 ? `<button class="success" style="flex:1" onclick="upgradeStadium('NEW_DOME')">Build Dome ($110M)</button>` : `<span class="badge">Max Tier Modern Dome</span>`}
       </div>
     </div>
+    ${viewFrontOffice()}
     <div class="card">
-      <div class="card-header"><span>Coaching & Scouting Staff</span></div>
-      <div class="row">
-        <div><b>HC ${t.staff.hc.name}</b><div class="sub-meta">RTG ${t.staff.hc.rating} • ${fmtM(t.staff.hc.salary)}/yr</div></div>
-        <button class="sm secondary" onclick="hireStaff('hc')">Upgrade ($8M)</button>
-      </div>
-      <div class="row">
-        <div><b>OC ${t.staff.oc.name}</b><div class="sub-meta">RTG ${t.staff.oc.rating} • ${fmtM(t.staff.oc.salary)}/yr</div></div>
-        <button class="sm secondary" onclick="hireStaff('oc')">Upgrade ($4M)</button>
-      </div>
-      <div class="row">
-        <div><b>DC ${t.staff.dc.name}</b><div class="sub-meta">RTG ${t.staff.dc.rating} • ${fmtM(t.staff.dc.salary)}/yr</div></div>
-        <button class="sm secondary" onclick="hireStaff('dc')">Upgrade ($4M)</button>
-      </div>
       <div class="row">
         <div><b>Scouting Dept Level ${t.staff.scouting.level}/5</b><div class="sub-meta">Improves prospect rating estimates</div></div>
         ${t.staff.scouting.level < 5 ? `<button class="sm" onclick="upgradeScouting()">Expand ($${t.staff.scouting.level * 4}M)</button>` : `<span class="badge">Max</span>`}
       </div>
     </div>
   `;
+}
+
+function viewFrontOffice() {
+  const team = G.teams[G.userTeamId];
+  const owner = team.owner;
+  const offseason = G.phase === "OFFSEASON";
+  const canOverride = offseason && getGmModifier("mandateOverride") > 0 &&
+    owner.mandateYear === G.year + 1 && owner.mandateOverrideYear !== G.year + 1;
+  const rows = Object.entries(STAFF_ROLES).map(([role, config]) => {
+    const members = config.max > 1 ? team.staff[config.key] :
+      (team.staff[config.key] ? [team.staff[config.key]] : []);
+    const filled = members.map((member, index) => `<div class="row">
+      <span><b>${role}: ${escapeGmText(member.name)}</b>
+        <span class="sub-meta">RTG ${member.rating} • ${fmtM(member.salary)}/yr • ${member.contractYears} years</span>
+        ${role === "Regional Scout" ? `<select aria-label="Scout region" onchange="changeScoutRegion(${index}, this.value)">
+          ${STAFF_REGIONS.map(region => `<option value="${region}" ${region === member.assignedRegion ? "selected" : ""}>${region}</option>`).join("")}</select>` : ""}
+      </span>${offseason ? `<button class="sm secondary" onclick="dismissFrontOfficeStaff('${role}', ${index})">Fire</button>` : ""}</div>`).join("");
+    return filled + (members.length < config.max ? `<div class="row"><span>${role}: ${members.length ? "Open slot" : "Vacant"}</span>
+      ${offseason ? `<button class="sm" onclick="showStaffMarket('${role}')">Find candidates</button>` : ""}</div>` : "");
+  }).join("");
+  return `<div class="card"><div class="card-header"><span>Front Office / Owner &amp; Staff</span></div>
+    <p><b>${escapeGmText(owner.name)}</b> • ${escapeGmText(owner.archetype)} • Patience ${owner.patience}/10</p>
+    <p>Mandate: <b>${escapeGmText(owner.mandate)}</b> • Approval ${owner.approval}/100</p>
+    <progress max="100" value="${owner.approval}"></progress>
+    <p>Annual staff budget ${fmtM(owner.annualStaffBudget)} • Committed payroll ${fmtM(getAnnualStaffCost(team.staff))} • Buyouts ${fmtM(owner.staffBuyouts)} • Cash ${fmtM(team.cash)} • Staff advance due ${fmtM(owner.staffAdvance)}</p>
+    ${canOverride ? `<select id="ownerMandate">${OWNER_MANDATES.filter(m => m !== owner.mandate).map(m => `<option value="${m}">${m}</option>`).join("")}</select>
+      <button onclick="changeOwnerMandate()">Override mandate</button>` : ""}
+    ${offseason ? `<button onclick="showStaffMarket('ALL')">Staff hiring market</button>
+      <button class="secondary" onclick="requestStaffSupportFromOffice()">Request essential staff funding</button>
+      <p>Owner funding covers required vacancies only, reduces approval and must be repaid at season end.</p>` : "<p>Staff hiring opens in the offseason.</p>"}
+    ${rows}</div>`;
+}
+
+function changeOwnerMandate() {
+  if (!overrideOwnerMandate(document.getElementById("ownerMandate").value)) {
+    alert("This mandate cannot be overridden."); return;
+  }
+  saveGame(); render();
+}
+
+function requestStaffSupportFromOffice() {
+  if (!requestOwnerStaffSupport(G.userTeamId)) {
+    alert("No essential staff funding is needed or candidates are unavailable."); return;
+  }
+  saveGame(); render();
+}
+
+function changeScoutRegion(index, region) {
+  if (!assignRegionalScout(G.userTeamId, index, region)) { alert("Invalid scout or region."); return; }
+  saveGame(); render();
+}
+
+function dismissFrontOfficeStaff(role, index) {
+  const team = G.teams[G.userTeamId];
+  const config = STAFF_ROLES[role];
+  const member = config && (config.max > 1 ? team.staff[config.key][index] : team.staff[config.key]);
+  if (!member) { alert("This staff member is no longer available."); return; }
+  const buyout = round1(member.salary * Math.max(0, member.contractYears) * ownerPolicy(team.owner).buyout);
+  openConfirmationModal("Fire staff member", `Fire ${escapeGmText(member.name)}? The cash buyout is ${fmtM(buyout)}.`,
+    "Fire", () => {
+      if (!fireStaffMember(team.id, role, index)) {
+        alert("The owner cannot afford or approve this buyout."); return;
+      }
+      saveGame(); render();
+    });
+}
+
+function showStaffMarket(role) {
+  if (G.phase !== "OFFSEASON") return;
+  staffMarketFilter = role;
+  const candidates = G.staffCandidates.filter(candidate => role === "ALL" || candidate.role === role);
+  openModal(`<h3>Staff Hiring Market</h3>
+    <label>Role <select onchange="showStaffMarket(this.value)"><option value="ALL">All roles</option>
+      ${Object.keys(STAFF_ROLES).map(item => `<option value="${item}" ${role === item ? "selected" : ""}>${item}</option>`).join("")}</select></label>
+    ${candidates.map(candidate => `<div class="row"><span>${escapeGmText(candidate.name)} • ${candidate.role} • RTG ${candidate.rating} • ${fmtM(candidate.salary)}/yr</span>
+      <button class="sm" onclick="interviewStaffCandidate(${candidate.id})">Interview</button></div>`).join("") || "<p>No candidates available.</p>"}
+    <button onclick="closeModal()">Close</button>`);
+}
+
+function interviewStaffCandidate(id) {
+  const candidate = G.staffCandidates.find(member => member.id === id);
+  if (!candidate) { alert("This candidate is no longer available."); return; }
+  openModal(`<h3>${escapeGmText(candidate.name)} — ${candidate.role}</h3>
+    <p>Rating ${candidate.rating} • ${fmtM(candidate.salary)}/year • ${candidate.contractYears} years</p>
+    <p>Specialty: ${escapeGmText(candidate.specialty)} • Scheme: ${escapeGmText(candidate.preferredScheme)}</p>
+    <p>Personnel: ${escapeGmText(Object.values(candidate.personnelPrefs).join(", "))}</p>
+    <button onclick="signStaffCandidate(${candidate.id})">Hire</button>
+    <button class="secondary" onclick="showStaffMarket(staffMarketFilter)">Back</button>`);
+}
+
+function signStaffCandidate(id) {
+  const candidate = G.staffCandidates.find(member => member.id === id);
+  if (!candidate || !hireStaffMember(G.userTeamId, candidate.role, id)) {
+    alert("Unable to hire: check the open role, owner budget and available cash."); return;
+  }
+  saveGame(); closeModal(); render();
 }
 
 function scoutProspect(id) {

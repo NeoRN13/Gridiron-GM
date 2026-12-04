@@ -106,7 +106,19 @@ const POSITION_ARCHETYPES = {
   LS: { archetypes: ["Precision Snapper","Blocking Snapper","Veteran Snapper"], buckets: ["snapAccuracy","blocking","awareness"] }
 };
 const HIDDEN_TRAITS = ["ChipOnShoulder","OffFieldBaggage","WorkoutWarrior","HighMotor","InjuryProne"];
-const OWNER_ARCHETYPES = ["Win-Now","Patient Builder","Penny Pincher","Big Spender"];
+const OWNER_ARCHETYPES = ["Big Spender","Patient Builder","Win-Now Meddler","Penny Pincher"];
+const OWNER_POLICIES = {
+  "Big Spender": { budget:38, patience:7, buyout:0.5, overBudget:1.1 },
+  "Patient Builder": { budget:30, patience:9, buyout:0.6, overBudget:1 },
+  "Win-Now Meddler": { budget:34, patience:3, buyout:0.75, overBudget:1.05 },
+  "Penny Pincher": { budget:26, patience:5, buyout:1, overBudget:1 }
+};
+const STAFF_ROLES = {
+  "HC": { key:"hc", max:1 }, "OC": { key:"oc", max:1 },
+  "DC": { key:"dc", max:1 }, "ST Coord": { key:"stCoord", max:1 },
+  "Head Physio": { key:"headPhysio", max:1 }, "Assistant Physio": { key:"assistantPhysios", max:2 },
+  "Head Scout": { key:"headScout", max:1 }, "Regional Scout": { key:"regionalScouts", max:4 }
+};
 // All GM money amounts are in millions, independently of team cash and cap.
 const GM_PERSONAL_OVERHEAD_RATE = 0.30;
 const GM_SKILL_TREE = {
@@ -157,7 +169,8 @@ function createGmProfile(details = {}) {
     name: details.name || "Alden Vale", age: details.age || 40,
     height: details.height || 72, weight: details.weight || 200,
     hometown: details.hometown || "Alder Bay", generation: details.generation || 1,
-    background, formerPosition: background === "FormerPlayer" ? (details.formerPosition || "QB") : null,
+    background, teamId: Number.isInteger(details.teamId) ? details.teamId : null,
+    formerPosition: background === "FormerPlayer" ? (details.formerPosition || "QB") : null,
     gmXp: 0, gmLevel: 1, skillPoints: 0, personalNetWorth: 2,
     contract: { annualSalary: 2, yearsRemaining: 3, playoffBonus: 0.5, champBonus: 1 },
     unlockedSkills: [], legacyPerks: [], legacyStrength: {},
@@ -168,12 +181,18 @@ function createGmProfile(details = {}) {
 
 function ensureGmCareer() {
   if (!G.gmProfile) G.gmProfile = createGmProfile();
+  if (!Number.isInteger(G.gmProfile.teamId)) G.gmProfile.teamId = G.userTeamId;
   if (!Array.isArray(G.gmLineage)) G.gmLineage = [];
   if (!G.gmOwner) G.gmOwner = { approval: 50, directive: "Win at least 9 regular-season games" };
 }
 
 function getGmModifier(key) {
   if (!G || !G.gmProfile) return 0;
+  if (key === "mandateOverride") {
+    const gm = G.gmProfile;
+    return gm.unlockedSkills.includes("approval_1") ? 1 :
+      (gm.legacyPerks.includes("approval_1") ? ((gm.legacyStrength || {}).approval_1 || 0) : 0);
+  }
   const gm = G.gmProfile;
   return Object.values(GM_SKILL_TREE).flat().reduce((sum, skill) => {
     if (skill.modifier !== key) return sum;
@@ -271,7 +290,7 @@ function getAnnualStaffCost(staff) {
     staff.hc, staff.oc, staff.dc, staff.stCoord, staff.headPhysio, staff.headScout,
     ...(staff.assistantPhysios || []), ...(staff.regionalScouts || [])
   ];
-  return round1(employees.reduce((total, employee) => total + employee.salary, 0) +
+  return round1(employees.reduce((total, employee) => total + (employee ? employee.salary : 0), 0) +
     staff.scouting.budget);
 }
 
@@ -285,12 +304,16 @@ function createTeamSchemes() {
 }
 
 function createTeamOwner(staff) {
+  const archetype = pick(OWNER_ARCHETYPES);
+  const policy = OWNER_POLICIES[archetype];
   return {
     name: generateFictionalName(),
-    archetype: pick(OWNER_ARCHETYPES),
-    patience: rand(1, 10),
+    archetype,
+    patience: policy.patience,
     approval: rand(45, 85),
-    annualStaffBudget: round1(getAnnualStaffCost(staff) + rand(50, 120) / 10)
+    annualStaffBudget: Math.min(38, Math.max(policy.budget, getAnnualStaffCost(staff))),
+    mandate: null, mandateYear: null, mandateOverrideYear: null, seasonOpeningCash: 85,
+    staffBuyouts: 0, staffAdvance: 0
   };
 }
 
@@ -874,11 +897,14 @@ function initNewLeague(userTeamIdx = 31) {
     teams, schedule: generateSchedule(teams),
     lastWeekLogs: [], draftClass: genDraftClass(2026), draftPickIdx: 0,
     draftYear: null, draftPicks: [], draftHistory: [], draftTradeHistory: [], draftTradeOffers: [],
-    scoutingReports: {}, gmProfile: createGmProfile(), gmLineage: [],
+    scoutingReports: {}, gmProfile: createGmProfile({ teamId:userTeamIdx }), gmLineage: [],
     gmOwner: { approval: 50, directive: "Win at least 9 regular-season games" },
     news: ["2026 Season Ready! Manage your 53-man active roster, 16-man practice squad, cap rollover, and stadium revenue."]
   };
   G.scoutingReports = createScoutingReports(G.teams, G.draftClass);
+  G.staffCandidates = [];
+  G.staffCandidateNextId = 1;
+  G.teams.forEach(team => generateOwnerMandate(team, G.year));
   return saveGame();
 }
 
