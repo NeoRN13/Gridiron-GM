@@ -494,6 +494,7 @@ function signFreeAgent(playerId, offer) {
   } else {
     player.contract = contract;
     player.squad = "ACTIVE";
+    player.freeAgentAcquisitionYear = G.year + 1;
     team.roster.push(player);
     G.freeAgents = G.freeAgents.filter(candidate => candidate.id !== playerId);
     G.news.unshift(`${team.city} ${team.name} signed ${player.pos} ${player.name} to a ${offer.years}-year contract.`);
@@ -517,6 +518,7 @@ function signAiFreeAgents() {
           const marketAav = getPlayerMarketAav(player);
           G.freeAgents = G.freeAgents.filter(candidate => candidate.id !== player.id);
           player.contract = { yearsLeft: 1, originalYears: 1, baseSalary: marketAav, proratedBonus: 0 };
+          player.freeAgentAcquisitionYear = G.year + 1;
         } else {
           player = genPlayer(position, false, "depth");
           player.contract = { yearsLeft: 1, originalYears: 1, baseSalary: 0.9, proratedBonus: 0 };
@@ -573,34 +575,227 @@ function beginContractDecisions() {
 }
 
 function initializeDraftOrder() {
-  const order = G.teams.slice().sort((a, b) => {
+  G.draftYear = G.year + 1;
+  const playoffTier = getDraftPlayoffTiers();
+  const coinFlips = new Map(G.teams.map(team => [team.id, Math.random()]));
+  const sos = new Map(G.teams.map(team => [team.id, getDraftStrengthOfSchedule(team.id)]));
+  const compareRecord = (a, b) => {
     const gamesA = a.wins + a.losses || 1;
     const gamesB = b.wins + b.losses || 1;
-    const winPctDifference = a.wins / gamesA - b.wins / gamesB;
-    if (winPctDifference) return winPctDifference;
-    const pointDifferential = (a.pf - a.pa) - (b.pf - b.pa);
-    return pointDifferential || a.id - b.id;
-  });
-  G.draftYear = G.year + 1;
-  G.draftPicks = [];
-  G.draftHistory = [];
+    return (a.wins / gamesA - b.wins / gamesB) ||
+      ((sos.get(a.id) || 0) - (sos.get(b.id) || 0)) ||
+      (coinFlips.get(a.id) - coinFlips.get(b.id));
+  };
+  const order = G.teams.filter(team => !playoffTier.has(team.id))
+    .sort(compareRecord)
+    .concat(G.teams.filter(team => playoffTier.has(team.id)).sort((a, b) =>
+      playoffTier.get(a.id) - playoffTier.get(b.id) || compareRecord(a, b)));
+  const existingPicks = getSavedDraftPickOwnership(G.draftYear);
+  const picks = [];
+  const compensatoryAwards = getCompensatoryPickAwards(G.draftYear);
+  const compPicksByRound = new Map();
+  const compRoundSlots = [7, 7, 6, 6, 6];
+  let compIndex = 0;
+  for (let roundOffset = 0; roundOffset < compRoundSlots.length; roundOffset++) {
+    const roundAwards = [];
+    for (let slot = 0; slot < compRoundSlots[roundOffset] && compIndex < compensatoryAwards.length; slot++) {
+      roundAwards.push({ teamId: compensatoryAwards[compIndex++], pick: 33 + slot });
+    }
+    compPicksByRound.set(roundOffset + 3, roundAwards);
+  }
   for (let round = 1; round <= 7; round++) {
     order.forEach((team, index) => {
-      G.draftPicks.push({
+      const saved = existingPicks.get(`${round}:${team.id}`);
+      const currentTeamId = saved ? saved.currentTeamId : team.id;
+      picks.push({
         year: G.draftYear,
         round,
         pick: index + 1,
-        overall: G.draftPicks.length + 1,
-        teamId: team.id,
-        playerId: null
+        overall: picks.length + 1,
+        teamId: currentTeamId,
+        originalTeamId: team.id,
+        currentTeamId,
+        playerId: null,
+        isCompensatory: false
+      });
+    });
+    (compPicksByRound.get(round) || []).forEach(compPick => {
+      const originalTeamId = compPick.teamId;
+      const saved = existingPicks.get(`${round}:${originalTeamId}:comp:${compPick.pick}`);
+      const currentTeamId = saved ? saved.currentTeamId : originalTeamId;
+      picks.push({
+        year: G.draftYear,
+        round,
+        pick: compPick.pick,
+        overall: picks.length + 1,
+        teamId: currentTeamId,
+        originalTeamId,
+        currentTeamId,
+        playerId: null,
+        isCompensatory: true
       });
     });
   }
-  G.teams.forEach(team => {
-    team.draftPicks = G.draftPicks.filter(pick => pick.teamId === team.id);
-  });
+  G.draftPicks = picks;
+  refreshTeamDraftPickAssets(G.draftYear);
+  if (!Array.isArray(G.draftHistory)) G.draftHistory = [];
+  if (!Array.isArray(G.draftTradeHistory)) G.draftTradeHistory = [];
+  G.draftTradeOffers = [];
   G.draftPickIdx = 0;
   simulateAIDraftPicks();
+}
+
+function getDraftStrengthOfSchedule(teamId) {
+  const opponents = [];
+  (G.schedule || []).forEach(week => week.forEach(game => {
+    if (game.countsForStandings === false || game.homeId === game.awayId) return;
+    if (game.homeId === teamId) opponents.push(game.awayId);
+    else if (game.awayId === teamId) opponents.push(game.homeId);
+  }));
+  if (!opponents.length) return 0;
+  const opponentWinPct = opponents.map(opponentId => {
+    const opponent = G.teams[opponentId];
+    if (!opponent) return 0;
+    const games = opponent.wins + opponent.losses;
+    return games ? opponent.wins / games : 0;
+  });
+  return opponentWinPct.reduce((total, value) => total + value, 0) / opponentWinPct.length;
+}
+
+function getDraftPlayoffTiers() {
+  const tiers = new Map();
+  const playoffs = G.playoffs;
+  if (!playoffs || !Array.isArray(playoffs.rounds)) return tiers;
+  playoffs.rounds.forEach((round, roundIndex) => {
+    round.forEach(game => {
+      const winnerId = Number.isInteger(game.winnerId)
+        ? game.winnerId
+        : game.homeScore > game.awayScore ? game.homeId : game.awayId;
+      const loserId = winnerId === game.homeId ? game.awayId : game.homeId;
+      if (loserId !== undefined) tiers.set(loserId, roundIndex + 1);
+    });
+  });
+  if (Number.isInteger(playoffs.championId)) {
+    tiers.set(playoffs.championId, 6);
+    const finalRound = playoffs.rounds[playoffs.rounds.length - 1] || [];
+    const final = finalRound.find(game =>
+      game.homeId === playoffs.championId || game.awayId === playoffs.championId);
+    if (final) tiers.set(final.homeId === playoffs.championId ? final.awayId : final.homeId, 5);
+  }
+  return tiers;
+}
+
+function getSavedDraftPickOwnership(year) {
+  const saved = new Map();
+  const remember = (pick, ownerId) => {
+    if (!pick || pick.year !== year || !Number.isInteger(pick.round)) return;
+    const savedOriginalTeamId = Number.isInteger(pick.originalTeamId)
+      ? pick.originalTeamId : pick.origTeamId;
+    if (!Number.isInteger(savedOriginalTeamId)) return;
+    const originalTeamId = savedOriginalTeamId;
+    const currentTeamId = Number.isInteger(pick.currentTeamId) ? pick.currentTeamId :
+      Number.isInteger(pick.teamId) ? pick.teamId :
+        Number.isInteger(pick.ownerTeamId) ? pick.ownerTeamId : ownerId;
+    const key = `${pick.round}:${originalTeamId}${pick.isCompensatory ? `:comp:${pick.pick}` : ""}`;
+    if (!saved.has(key) && Number.isInteger(currentTeamId)) saved.set(key, { currentTeamId });
+  };
+  (G.draftPicks || []).forEach(pick => remember(pick));
+  (G.teams || []).forEach(team =>
+    (team.draftPicks || []).forEach(pick => remember(pick, team.id)));
+  return saved;
+}
+
+function normalizeDraftPickAssets() {
+  const normalize = (pick, defaultOwnerId) => {
+    if (!pick || typeof pick !== "object") return;
+    const originalTeamId = Number.isInteger(pick.originalTeamId) ? pick.originalTeamId :
+      Number.isInteger(pick.origTeamId) ? pick.origTeamId :
+        Number.isInteger(pick.teamId) ? pick.teamId : defaultOwnerId;
+    const currentTeamId = Number.isInteger(pick.currentTeamId) ? pick.currentTeamId :
+      Number.isInteger(pick.teamId) ? pick.teamId : defaultOwnerId;
+    if (Number.isInteger(originalTeamId)) {
+      pick.originalTeamId = originalTeamId;
+      pick.origTeamId = originalTeamId;
+    }
+    if (Number.isInteger(currentTeamId)) {
+      pick.currentTeamId = currentTeamId;
+      pick.teamId = currentTeamId;
+    }
+  };
+  (G.draftPicks || []).forEach(pick => normalize(pick));
+  (G.teams || []).forEach(team =>
+    (team.draftPicks || []).forEach(pick => normalize(pick, team.id)));
+}
+
+function getDraftPickOwner(pick) {
+  return Number.isInteger(pick && pick.currentTeamId) ? pick.currentTeamId : pick && pick.teamId;
+}
+
+function refreshTeamDraftPickAssets(year) {
+  G.teams.forEach(team => {
+    const future = (team.draftPicks || []).filter(pick => pick.year !== year);
+    const owned = G.draftPicks.filter(pick => pick.currentTeamId === team.id).map(pick => ({
+      year: pick.year,
+      round: pick.round,
+      pick: pick.pick,
+      overall: pick.overall,
+      originalTeamId: pick.originalTeamId,
+      origTeamId: pick.originalTeamId,
+      currentTeamId: team.id,
+      teamId: team.id,
+      isCompensatory: Boolean(pick.isCompensatory)
+    }));
+    team.draftPicks = future.concat(owned);
+  });
+}
+
+function getCompensatoryPickAwards(draftYear) {
+  const signedPlayers = G.teams.flatMap(team =>
+    team.roster.map(player => ({ player, currentTeamId: team.id })));
+  const awards = [];
+  G.teams.forEach(team => {
+    const qualifies = entry => entry.player.ovr >= 70 &&
+      entry.player.freeAgentAcquisitionYear === draftYear;
+    const losses = signedPlayers.filter(entry =>
+      qualifies(entry) && entry.player.previousTeamId === team.id &&
+      entry.currentTeamId !== team.id);
+    const gains = signedPlayers.filter(entry =>
+      qualifies(entry) && entry.currentTeamId === team.id &&
+      Number.isInteger(entry.player.previousTeamId) && entry.player.previousTeamId !== team.id);
+    const netLosses = Math.min(4, Math.max(0, losses.length - gains.length));
+    const orderedLosses = losses.sort((a, b) => b.player.ovr - a.player.ovr);
+    for (let index = 0; index < netLosses; index++) {
+      awards.push({
+        teamId: team.id,
+        value: orderedLosses[index] ? orderedLosses[index].player.ovr : 0,
+        netLosses
+      });
+    }
+  });
+  return awards.sort((a, b) =>
+    b.netLosses - a.netLosses || b.value - a.value || a.teamId - b.teamId)
+    .slice(0, 32)
+    .map(award => award.teamId);
+}
+
+function getRookieContract(overallPick, round) {
+  const annualValue = round1(Math.max(0.9, 9.5 - (Math.max(1, overallPick) - 1) * 0.038));
+  const baseSalary = round1(annualValue * 0.75);
+  const proratedBonus = round1(annualValue - baseSalary);
+  const guaranteePercentage = round === 1 ? 1 : round === 2 ? 0.5 : round === 3 ? 0.25 : 0.1;
+  return {
+    yearsLeft: 4,
+    originalYears: 4,
+    baseSalary,
+    proratedBonus,
+    guaranteedAmount: round1(annualValue * 4 * guaranteePercentage),
+    guaranteePercentage,
+    hasFifthYearOption: round === 1
+  };
+}
+
+function getDraftPickTradeValue(overallPick) {
+  return Math.max(1, Math.round(1000 * Math.pow(0.965, Math.max(0, overallPick - 1))));
 }
 
 function chooseAiDraftProspect(team) {
@@ -610,13 +805,35 @@ function chooseAiDraftProspect(team) {
       const positionCount = team.roster.filter(player =>
         player.squad === "ACTIVE" && player.pos === prospect.pos).length;
       const need = Math.max(0, (POS_TARGETS[prospect.pos] || 0) - positionCount);
-      return { prospect, score: prospect.draftGrade + Math.min(5, need) * 2.5 };
+      const scoutedOvr = (prospect.ovr * 0.55) + (prospect.draftGrade * 0.45);
+      const scoutedPot = (prospect.pot * 0.7) + (prospect.draftGrade * 0.3);
+      const pick = G.draftPicks[G.draftPickIdx];
+      const premium = pick && pick.round === 1 &&
+        ["QB", "OL", "DL", "WR", "CB"].includes(prospect.pos)
+        ? ({ QB: 10, OL: 7, DL: 7, WR: 6, CB: 6 }[prospect.pos])
+        : 0;
+      return {
+        prospect,
+        score: scoutedOvr * 0.4 + scoutedPot * 0.25 +
+          prospect.draftGrade * 0.35 + Math.min(5, need) * 2.5 + premium
+      };
     })
     .sort((a, b) => b.score - a.score)[0];
 }
 
+function getTeamDraftNeeds(team) {
+  return Object.entries(POS_TARGETS).map(([position, target]) => ({
+    position,
+    count: team.roster.filter(player => player.squad === "ACTIVE" && player.pos === position).length,
+    target,
+    deficit: Math.max(0, target - team.roster.filter(player =>
+      player.squad === "ACTIVE" && player.pos === position).length)
+  })).sort((a, b) => b.deficit - a.deficit || a.position.localeCompare(b.position));
+}
+
 function recordDraftSelection(team, pick, prospect) {
-  prospect.squad = "ACTIVE";
+  prospect.squad = "ROOKIE";
+  prospect.contract = getRookieContract(pick.overall, pick.round);
   prospect.draftedBy = team.id;
   prospect.draftRound = pick.round;
   prospect.draftPick = pick.pick;
@@ -629,40 +846,198 @@ function recordDraftSelection(team, pick, prospect) {
     round: pick.round,
     pick: pick.pick,
     overall: pick.overall,
+    originalTeamId: pick.originalTeamId,
+    isCompensatory: Boolean(pick.isCompensatory),
     playerId: prospect.id,
     playerName: prospect.name,
     pos: prospect.pos
   });
+  G.draftTradeOffers = [];
+}
+
+function getDraftTradeOffers(pick) {
+  if (!pick || pick.currentTeamId !== G.userTeamId) return [];
+  const pickIndex = G.draftPicks.indexOf(pick);
+  const target = chooseAiDraftProspect(G.teams[G.userTeamId]);
+  if (!target) return [];
+  const minimumGrade = pick.round === 1 ? 82 : pick.round === 2 ? 76 : 70;
+  const offers = [];
+  G.teams.filter(team => team.id !== G.userTeamId).forEach(team => {
+    const futurePicks = G.draftPicks.slice(pickIndex + 1).filter(candidate =>
+      candidate.currentTeamId === team.id && candidate.playerId === null);
+    const primary = futurePicks[0];
+    const extra = futurePicks.find(candidate => candidate !== primary &&
+      candidate.overall <= (primary ? primary.overall + 64 : Infinity));
+    if (!primary || primary.overall - pick.overall > 20 ||
+        target.prospect.projectedRound > pick.round ||
+        target.prospect.draftGrade < minimumGrade) return;
+    const offeredPicks = [primary, extra].filter(Boolean);
+    const offeredValue = offeredPicks.reduce((total, candidate) =>
+      total + getDraftPickTradeValue(candidate.overall), 0);
+    const requestedValue = getDraftPickTradeValue(pick.overall);
+    if (offeredValue < requestedValue * 1.05) return;
+    const teamChoice = chooseAiDraftProspect(team);
+    if (!teamChoice || teamChoice.prospect.id !== target.prospect.id) return;
+    offers.push({
+      id: `${team.id}-${pick.overall}-${primary.overall}`,
+      teamId: team.id,
+      teamName: `${team.city} ${team.name}`,
+      targetPickOverall: pick.overall,
+      offeredPickOveralls: offeredPicks.map(candidate => candidate.overall),
+      offeredValue,
+      requestedValue,
+      playerId: target.prospect.id,
+      playerName: target.prospect.name,
+      position: target.prospect.pos
+    });
+  });
+  return offers.sort((a, b) => b.offeredValue - a.offeredValue);
+}
+
+function applyDraftTradeOffer(offer) {
+  const targetPick = G.draftPicks.find(pick =>
+    pick.overall === offer.targetPickOverall && pick.currentTeamId === G.userTeamId &&
+    pick.playerId === null);
+  const tradedPicks = offer.offeredPickOveralls.map(overall => G.draftPicks.find(pick =>
+    pick.overall === overall && pick.currentTeamId === offer.teamId && pick.playerId === null));
+  if (!targetPick || tradedPicks.some(pick => !pick)) return false;
+  const userTeamId = targetPick.currentTeamId;
+  targetPick.currentTeamId = offer.teamId;
+  targetPick.teamId = offer.teamId;
+  tradedPicks.forEach(pick => {
+    pick.currentTeamId = userTeamId;
+    pick.teamId = userTeamId;
+  });
+  G.draftTradeHistory.push({
+    year: G.draftYear,
+    overall: targetPick.overall,
+    fromTeamId: userTeamId,
+    toTeamId: offer.teamId,
+    receivedPickOveralls: tradedPicks.map(pick => pick.overall)
+  });
+  refreshTeamDraftPickAssets(G.draftYear);
+  G.draftTradeOffers = [];
+  return true;
+}
+
+function acceptDraftTradeOffer(offerId) {
+  if (G.phase !== "OFFSEASON" || G.offseasonStage !== "DRAFT") return false;
+  const offer = (G.draftTradeOffers || []).find(candidate => candidate.id === offerId);
+  if (!offer || !applyDraftTradeOffer(offer)) return false;
+  saveGame();
+  render();
+  return true;
+}
+
+function simulateOneAIDraftPick() {
+  if (G.phase !== "OFFSEASON" || G.offseasonStage !== "DRAFT" ||
+      G.draftPickIdx >= G.draftPicks.length) return false;
+  G.draftTradeOffers = [];
+  let pick = G.draftPicks[G.draftPickIdx];
+  if (pick.currentTeamId === G.userTeamId) return false;
+  const offers = getDraftTradeOffersForCpuPick(pick);
+  if (offers.length && offers[0].offeredValue >= getDraftPickTradeValue(pick.overall) * 1.1) {
+    applyCpuDraftTradeOffer(offers[0], pick);
+    pick = G.draftPicks[G.draftPickIdx];
+  }
+  const team = G.teams[pick.currentTeamId];
+  const choice = chooseAiDraftProspect(team);
+  if (!choice) return false;
+  recordDraftSelection(team, pick, choice.prospect);
+  G.draftPickIdx++;
+  refreshTeamDraftPickAssets(G.draftYear);
+  return true;
+}
+
+function getDraftTradeOffersForCpuPick(pick) {
+  const originalUserTeamId = G.userTeamId;
+  return G.teams.filter(team => team.id !== pick.currentTeamId && team.id !== originalUserTeamId)
+    .flatMap(team => {
+      const futurePicks = G.draftPicks.slice(G.draftPickIdx + 1).filter(candidate =>
+        candidate.currentTeamId === team.id && candidate.playerId === null);
+      const primary = futurePicks[0];
+      const extra = futurePicks.find(candidate => candidate !== primary &&
+        candidate.overall <= (primary ? primary.overall + 64 : Infinity));
+      const choice = chooseAiDraftProspect(team);
+      const minimumGrade = pick.round === 1 ? 86 : pick.round === 2 ? 80 : 74;
+      if (!primary || primary.overall - pick.overall > 16 || !choice ||
+          choice.prospect.projectedRound > pick.round ||
+          choice.prospect.draftGrade < minimumGrade) return [];
+      const offeredPicks = [primary, extra].filter(Boolean);
+      const offeredValue = offeredPicks.reduce((total, candidate) =>
+        total + getDraftPickTradeValue(candidate.overall), 0);
+      return offeredValue >= getDraftPickTradeValue(pick.overall) * 1.1
+        ? [{ teamId: team.id, offeredPicks, offeredValue }]
+        : [];
+    }).sort((a, b) => b.offeredValue - a.offeredValue);
+}
+
+function applyCpuDraftTradeOffer(offer, targetPick) {
+  const tradingTeamId = targetPick.currentTeamId;
+  targetPick.currentTeamId = offer.teamId;
+  targetPick.teamId = offer.teamId;
+  offer.offeredPicks.forEach(pick => {
+    pick.currentTeamId = tradingTeamId;
+    pick.teamId = tradingTeamId;
+  });
+  G.draftTradeHistory.push({
+    year: G.draftYear,
+    overall: targetPick.overall,
+    fromTeamId: tradingTeamId,
+    toTeamId: offer.teamId,
+    receivedPickOveralls: offer.offeredPicks.map(pick => pick.overall)
+  });
+  refreshTeamDraftPickAssets(G.draftYear);
 }
 
 function simulateAIDraftPicks() {
   if (G.phase !== "OFFSEASON" || G.offseasonStage !== "DRAFT") return false;
-  while (G.draftPickIdx < G.draftPicks.length) {
-    const pick = G.draftPicks[G.draftPickIdx];
-    if (pick.teamId === G.userTeamId) break;
-    const team = G.teams[pick.teamId];
-    const choice = chooseAiDraftProspect(team);
-    if (!choice) return false;
-    const prospect = choice.prospect;
-    recordDraftSelection(team, pick, prospect);
-    G.draftPickIdx++;
-  }
+  while (G.draftPickIdx < G.draftPicks.length &&
+      G.draftPicks[G.draftPickIdx].currentTeamId !== G.userTeamId)
+    if (!simulateOneAIDraftPick()) return false;
   return true;
+}
+
+function runDraftToMyPick() {
+  if (G.phase !== "OFFSEASON" || G.offseasonStage !== "DRAFT") return false;
+  while (G.draftPickIdx < G.draftPicks.length &&
+      G.draftPicks[G.draftPickIdx].currentTeamId !== G.userTeamId)
+    if (!simulateOneAIDraftPick()) return false;
+  return true;
+}
+
+function simulateDraftCurrentRound() {
+  if (G.phase !== "OFFSEASON" || G.offseasonStage !== "DRAFT" ||
+      G.draftPickIdx >= G.draftPicks.length) return false;
+  const round = G.draftPicks[G.draftPickIdx].round;
+  let progressed = false;
+  while (G.draftPickIdx < G.draftPicks.length &&
+      G.draftPicks[G.draftPickIdx].round === round &&
+      G.draftPicks[G.draftPickIdx].currentTeamId !== G.userTeamId) {
+    if (!simulateOneAIDraftPick()) return false;
+    progressed = true;
+  }
+  return progressed;
 }
 
 function makeUserDraftSelection(playerId) {
   if (G.phase !== "OFFSEASON" || G.offseasonStage !== "DRAFT" ||
       G.draftPickIdx >= G.draftPicks.length) return false;
   const pick = G.draftPicks[G.draftPickIdx];
-  if (pick.teamId !== G.userTeamId) return false;
+  if (pick.currentTeamId !== G.userTeamId) return false;
   const team = G.teams[G.userTeamId];
-  if (team.roster.filter(player => player.squad === "ACTIVE").length >= 90) return false;
+  if (team.roster.filter(player => player.squad !== "PS").length >= 90) return false;
   const prospect = G.draftClass.find(candidate =>
     candidate.id === playerId && candidate.draftable && candidate.draftedBy === null);
   if (!prospect) return false;
   recordDraftSelection(G.teams[G.userTeamId], pick, prospect);
   G.draftPickIdx++;
-  simulateAIDraftPicks();
+  refreshTeamDraftPickAssets(G.draftYear);
+  return true;
+}
+
+function simulateNextDraftPick() {
+  if (!simulateOneAIDraftPick()) return false;
   return true;
 }
 
@@ -683,6 +1058,8 @@ function advanceOffseasonStage() {
     G.draftClass.filter(prospect => prospect.draftedBy === null).forEach(prospect => {
       prospect.squad = "ACTIVE";
       prospect.previousTeamId = null;
+      prospect.undraftedFreeAgent = true;
+      prospect.contract = { yearsLeft: 1, originalYears: 1, baseSalary: 0.9, proratedBonus: 0 };
       G.freeAgents.push(prospect);
     });
     G.draftClass = [];
@@ -755,6 +1132,12 @@ function processSeasonRolloverAndCap() {
       } else {
         p.contract.yearsLeft -= 1;
       }
+      if (Number.isFinite(p.contract.guaranteedAmount) && p.contract.guaranteePercentage) {
+        const annualGuarantee = (p.contract.baseSalary + p.contract.proratedBonus) *
+          p.contract.guaranteePercentage;
+        p.contract.guaranteedAmount = round1(Math.max(0,
+          p.contract.guaranteedAmount - annualGuarantee));
+      }
       const devBonus = (t.staff.hc.rating - 75) * 0.05;
       const developmentBonus = { Elite: 2, High: 1, Normal: 0, Limited: -1 }[p.developmentTrait] || 0;
       if (p.age <= 25 && p.ovr < p.pot) {
@@ -786,7 +1169,7 @@ function cutPlayer(playerId, postJune1 = false) {
   const p = team.roster[idx];
   const dead = getCutDeadCap(p);
 
-  if (p.squad === "ACTIVE") {
+  if (p.squad !== "PS") {
     if (postJune1 && p.contract.yearsLeft > 1) {
       team.deadCapCurrent = round1(team.deadCapCurrent + dead.postJuneNow);
       team.deadCapNext = round1(team.deadCapNext + dead.postJuneNext);
@@ -816,7 +1199,9 @@ function toggleSquad(playerId) {
   const activeCount = team.roster.filter(x => x.squad === "ACTIVE").length;
   const psCount = team.roster.filter(x => x.squad === "PS").length;
 
-  if (p.squad === "PS") {
+  if (p.squad === "ROOKIE") {
+    return assignDraftedRookie(playerId, activeCount < 53 ? "ACTIVE" : "PS");
+  } else if (p.squad === "PS") {
     if (activeCount >= 53) { alert("Active roster is full (53/53)."); return; }
     p.squad = "ACTIVE";
     p.contract.baseSalary = Math.max(0.9, p.contract.baseSalary);
@@ -830,6 +1215,33 @@ function toggleSquad(playerId) {
     p.contract = { yearsLeft: 1, baseSalary: 0.3, proratedBonus: 0, originalYears: 1 };
   }
   closeModal(); saveGame(); render();
+}
+
+function assignDraftedRookie(playerId, squad) {
+  const team = G.teams[G.userTeamId];
+  const player = team.roster.find(candidate => candidate.id === playerId);
+  if (!player || player.squad !== "ROOKIE" ||
+      G.phase !== "OFFSEASON" || G.offseasonStage !== "FINAL_ROSTER") return false;
+  if (squad === "ACTIVE") {
+    if (team.roster.filter(candidate => candidate.squad === "ACTIVE").length >= 53) {
+      alert("Active roster is full (53/53).");
+      return false;
+    }
+    player.squad = "ACTIVE";
+  } else if (squad === "PS") {
+    if (team.roster.filter(candidate => candidate.squad === "PS").length >= 16) {
+      alert("Practice squad is full (16/16).");
+      return false;
+    }
+    player.squad = "PS";
+    player.contract = { yearsLeft: 1, originalYears: 1, baseSalary: 0.3, proratedBonus: 0 };
+  } else {
+    return false;
+  }
+  closeModal();
+  saveGame();
+  render();
+  return true;
 }
 
 function upgradeStadium(type) {
@@ -884,8 +1296,36 @@ function startNextRegularSeason() {
     alert(`Active roster is ${activeCount}/53. Cut or demote players before Week 1.`);
     return false;
   }
+  if (userTeam.roster.some(player => player.squad === "ROOKIE")) {
+    alert("Assign or release every drafted rookie before Week 1.");
+    return false;
+  }
   signAiFreeAgents();
   G.teams.filter(team => team.id !== G.userTeamId).forEach(team => {
+    const rookies = team.roster.filter(player => player.squad === "ROOKIE")
+      .sort((a, b) => b.ovr - a.ovr);
+    rookies.forEach(player => {
+      const activePlayers = team.roster.filter(candidate => candidate.squad === "ACTIVE");
+      const replaceable = activePlayers.sort((a, b) => a.ovr - b.ovr)[0];
+      if (replaceable && player.ovr > replaceable.ovr) {
+        replaceable.previousTeamId = team.id;
+        replaceable.contract.yearsLeft = 0;
+        G.freeAgents.push(replaceable);
+        team.roster.splice(team.roster.indexOf(replaceable), 1);
+        player.squad = "ACTIVE";
+      } else {
+        const practiceSquad = team.roster.filter(candidate => candidate.squad === "PS").length;
+        if (practiceSquad < 16) {
+          player.squad = "PS";
+          player.contract = { yearsLeft: 1, baseSalary: 0.3, proratedBonus: 0, originalYears: 1 };
+        } else {
+          player.previousTeamId = team.id;
+          player.contract.yearsLeft = 0;
+          G.freeAgents.push(player);
+          team.roster.splice(team.roster.indexOf(player), 1);
+        }
+      }
+    });
     while (team.roster.filter(player => player.squad === "ACTIVE").length > 53) {
       const lowestRated = team.roster
         .map((player, index) => ({ player, index }))
