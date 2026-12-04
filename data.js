@@ -286,6 +286,9 @@ function genDraftClass(year) {
       prospects.push(genDraftProspect(year, round, pickNumber));
     }
   }
+  for (let pickNumber = 33; pickNumber <= 64; pickNumber++) {
+    prospects.push(genDraftProspect(year, 7, pickNumber));
+  }
   for (let pickNumber = 1; pickNumber <= 6; pickNumber++) {
     prospects.push(genDraftProspect(year, null, pickNumber));
   }
@@ -626,7 +629,10 @@ function initNewLeague(userTeamIdx = 31) {
         scouting: { level: 2, budget: 3.0 }
       },
       roster,
-      draftPicks: [1,2,3,4,5,6,7].map(r => ({ year: 2026, round: r, origTeamId: idx }))
+      draftPicks: [1,2,3,4,5,6,7].map(round => ({
+        year: 2027, round, pick: idx + 1, originalTeamId: idx,
+        origTeamId: idx, currentTeamId: idx, teamId: idx
+      }))
     };
   });
 
@@ -640,7 +646,7 @@ function initNewLeague(userTeamIdx = 31) {
     leagueBaseCap: baseCap, leagueRevenueIndex: 1.0,
     teams, schedule: generateSchedule(teams),
     lastWeekLogs: [], draftClass: genDraftClass(2026), draftPickIdx: 0,
-    draftYear: null, draftPicks: [], draftHistory: [],
+    draftYear: null, draftPicks: [], draftHistory: [], draftTradeHistory: [], draftTradeOffers: [],
     news: ["2026 Season Ready! Manage your 53-man active roster, 16-man practice squad, cap rollover, and stadium revenue."]
   };
   return saveGame();
@@ -753,8 +759,8 @@ function getTeamCapInfo(team) {
   const effectiveCap = round1(G.leagueBaseCap + team.rolloverCap);
   let activeCap = 0, psCap = 0;
   team.roster.forEach(p => {
-    if (p.squad === "ACTIVE") activeCap += p.contract.baseSalary + p.contract.proratedBonus;
-    else psCap += 0.3;
+    if (p.squad === "PS") psCap += 0.3;
+    else activeCap += p.contract.baseSalary + p.contract.proratedBonus;
   });
   const totalUsed = round1(activeCap + psCap + team.deadCapCurrent);
   return {
@@ -768,7 +774,7 @@ function getTeamCapInfo(team) {
 function getCutDeadCap(player) {
   const yrs = player.contract.yearsLeft;
   const perYr = player.contract.proratedBonus;
-  const totalAccel = round1(yrs * perYr);
+  const totalAccel = round1(Math.max(yrs * perYr, player.contract.guaranteedAmount || 0));
   const currentHit = round1(player.contract.baseSalary + perYr);
   return {
     totalAccel, currentHit, netSavingsNow: round1(currentHit - totalAccel),

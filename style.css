@@ -60,8 +60,14 @@ select, input {
   font-weight: 700; background: var(--card-alt); color: var(--accent);
 }
 .badge.ps { color: var(--yellow); }
+.badge.rookie { color: #c4b5fd; }
 .badge.ovr { background: #020617; color: var(--green); }
 .badge.pot { background: #020617; color: var(--accent); }
+.draft-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 6px; margin: 10px 0; }
+.draft-needs, .draft-offers, .draft-ticker { background: var(--card-alt); border-radius: 8px; padding: 9px; margin: 8px 0; font-size: 12px; }
+.draft-ticker-item { display: flex; justify-content: space-between; gap: 8px; padding: 5px 0; border-top: 1px solid var(--border); }
+.draft-ticker-item span:first-child { color: var(--muted); white-space: nowrap; }
+.draft-offers .row { align-items: flex-start; }
 
 .negotiation-indicator {
   border: 1px solid var(--border); border-left: 4px solid var(--muted);
