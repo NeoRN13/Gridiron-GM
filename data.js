@@ -468,6 +468,7 @@ function initNewLeague(userTeamIdx = 31) {
 
   G = {
     year: 2026, week: 1, phase: "REGULAR", userTeamId: userTeamIdx,
+    offseasonStage: null,
     scheduleRulesVersion: SCHEDULE_RULES_VERSION,
     playoffs: null, champions: [], freeAgents: [],
     pendingContractDecisions: [], pendingSeasonRollover: null,

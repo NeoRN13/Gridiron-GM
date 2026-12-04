@@ -491,7 +491,6 @@ function signFreeAgent(playerId, offer) {
     player.pendingContract = contract;
     G.pendingContractDecisions = G.pendingContractDecisions.filter(id => id !== playerId);
     G.news.unshift(`${team.city} ${team.name} re-signed ${player.pos} ${player.name} to a ${offer.years}-year contract.`);
-    finishContractDecisions();
   } else {
     player.contract = contract;
     player.squad = "ACTIVE";
@@ -567,14 +566,30 @@ function beginContractDecisions() {
     .filter(player => player.contract.yearsLeft === 1)
     .map(player => player.id);
   G.phase = "CONTRACT_DECISIONS";
+  G.offseasonStage = "RESIGNING";
   G.week = 23;
-  if (!G.pendingContractDecisions.length) finishContractDecisions();
+  G.draftClass = genDraftClass(G.year + 1);
+  G.draftPickIdx = 0;
 }
 
-function finishContractDecisions() {
-  if (G.phase !== "CONTRACT_DECISIONS" || G.pendingContractDecisions.length) return false;
-  G.phase = "OFFSEASON";
-  processSeasonRolloverAndCap();
+function advanceOffseasonStage() {
+  if (G.phase === "CONTRACT_DECISIONS") {
+    G.phase = "OFFSEASON";
+    G.offseasonStage = "FREE_AGENCY";
+    processSeasonRolloverAndCap();
+    signAiFreeAgents();
+    G.news.unshift(`${G.year + 1} league year begins. Unsigned expiring contracts have entered free agency.`);
+  } else if (G.phase === "OFFSEASON" && G.offseasonStage === "FREE_AGENCY") {
+    G.offseasonStage = "DRAFT";
+    G.news.unshift(`${G.year + 1} NFL Draft weekend begins.`);
+  } else if (G.phase === "OFFSEASON" && G.offseasonStage === "DRAFT") {
+    G.offseasonStage = "FINAL_ROSTER";
+    G.news.unshift(`${G.year + 1} offseason moves into the final roster-building period.`);
+  } else {
+    return false;
+  }
+  saveGame();
+  render();
   return true;
 }
 
@@ -586,7 +601,6 @@ function releaseExpiringPlayer(playerId) {
   player.pendingRelease = true;
   G.pendingContractDecisions = G.pendingContractDecisions.filter(id => id !== playerId);
   G.news.unshift(`${team.city} ${team.name} will release ${player.pos} ${player.name} to free agency.`);
-  finishContractDecisions();
   saveGame();
   render();
   return true;
@@ -600,7 +614,6 @@ function reSignPracticeSquadPlayer(playerId) {
   player.pendingContract = { yearsLeft: 1, originalYears: 1, baseSalary: 0.3, proratedBonus: 0 };
   G.pendingContractDecisions = G.pendingContractDecisions.filter(id => id !== playerId);
   G.news.unshift(`${team.city} ${team.name} retained ${player.pos} ${player.name} on the practice squad.`);
-  finishContractDecisions();
   saveGame();
   render();
   return true;
@@ -652,7 +665,7 @@ function processSeasonRolloverAndCap() {
     });
   });
 
-  G.draftClass = genDraftClass(G.year + 1);
+  if (!Array.isArray(G.draftClass) || !G.draftClass.length) G.draftClass = genDraftClass(G.year + 1);
   G.draftPickIdx = 0;
   G.news.unshift(`${G.year} Season Complete! League revenue grew ${((revGrowth-1)*100).toFixed(1)}%, raising the base cap to ${fmtM(G.leagueBaseCap)}. Unused cap rolled over!`);
   G.pendingSeasonRollover = null;
@@ -757,8 +770,10 @@ function upgradeScouting() {
 }
 
 function startNextRegularSeason() {
+  if (G.phase !== "OFFSEASON" || G.offseasonStage !== "FINAL_ROSTER") return false;
   signAiFreeAgents();
   G.year += 1; G.week = 1; G.phase = "REGULAR";
+  G.offseasonStage = null;
   G.playoffs = null;
   G.teams.forEach(t => {
     t.wins = 0; t.losses = 0; t.pf = 0; t.pa = 0;
@@ -767,4 +782,5 @@ function startNextRegularSeason() {
   G.schedule = generateSchedule(G.teams);
   G.scheduleRulesVersion = SCHEDULE_RULES_VERSION;
   saveGame(); render();
+  return true;
 }

@@ -324,6 +324,20 @@ test("migrates completed-season player stats into career totals for existing sav
   assert.equal(migratedPlayer.careerStats.penYds, 40);
   assert.equal(migratedPlayer.careerStatsLastAddedYear, 2025);
   assert.equal(migratedPlayer.lastSeasonYear, 2025);
+  assert.equal(run("G.offseasonStage"), "DRAFT",
+    "existing offseason saves should resume with the draft window open");
+
+  const legacyDecisionGame = JSON.parse(JSON.stringify(legacyGame));
+  legacyDecisionGame.phase = "CONTRACT_DECISIONS";
+  legacyDecisionGame.offseasonStage = undefined;
+  legacyDecisionGame.draftClass = [];
+  context.legacyDecisionGame = legacyDecisionGame;
+  await run("putSaveSlot(2, legacyDecisionGame)");
+  await run("loadSaveSlot(2)");
+  assert.equal(run("G.offseasonStage"), "RESIGNING",
+    "existing contract-decision saves should resume in the re-signing window");
+  assert.ok(run("G.draftClass.length") > 0,
+    "legacy contract-decision saves should get the upcoming draft class for scouting");
 });
 
 test("generates realistic passing and rushing volume across a 17-game season", async () => {
@@ -450,6 +464,7 @@ test("full regular season advances through the NFL playoff bracket", async () =>
   vm.runInContext("simWeek()", context);
 
   assert.equal(league().phase, "CONTRACT_DECISIONS");
+  assert.equal(league().offseasonStage, "RESIGNING");
   assert.notEqual(league().playoffs.championId, null);
   assert.equal(league().champions[0].teamId, league().playoffs.championId);
   assert.deepEqual(Array.from(league().playoffs.rounds, round => round.length), [6, 4, 2, 1]);
@@ -459,6 +474,9 @@ test("full regular season advances through the NFL playoff bracket", async () =>
   const pendingIds = Array.from(league().pendingContractDecisions);
   assert.ok(pendingIds.length > 0, "the user should be prompted about expiring players");
   assert.match(vm.runInContext("viewFreeAgents()", context), /Expiring Contracts/);
+  assert.equal(vm.runInContext("currentTab = 'hub'; render(); currentTab", context), "hub",
+    "the user should be able to leave the expiring-contract screen");
+  assert.match(vm.runInContext("viewHub()", context), /Open Free Agency/);
   const resignId = pendingIds.find(playerId =>
     league().teams[league().userTeamId].roster.find(player => player.id === playerId).squad === "ACTIVE");
   assert.ok(resignId, "an expiring active-roster player should be available to re-sign");
@@ -487,8 +505,22 @@ test("full regular season advances through the NFL playoff bracket", async () =>
   assert.ok(practiceSquadId, "practice-squad expirations should also require a decision");
   assert.equal(vm.runInContext(`reSignPracticeSquadPlayer(${JSON.stringify(practiceSquadId)})`, context), true);
   const remainingIds = Array.from(league().pendingContractDecisions);
-  remainingIds.forEach(playerId => vm.runInContext(`releaseExpiringPlayer(${JSON.stringify(playerId)})`, context));
+  assert.ok(remainingIds.length > 0, "some expiring players should remain undecided for the deadline test");
+  remainingIds.slice(0, -1).forEach(playerId =>
+    vm.runInContext(`releaseExpiringPlayer(${JSON.stringify(playerId)})`, context));
+  const skippedId = remainingIds[remainingIds.length - 1];
+  assert.equal(league().phase, "CONTRACT_DECISIONS",
+    "resolving or releasing players should not automatically end the re-signing window");
+  assert.equal(league().pendingContractDecisions.includes(skippedId), true);
+  assert.equal(vm.runInContext("advanceOffseasonStage()", context), true);
   assert.equal(league().phase, "OFFSEASON");
+  assert.equal(league().offseasonStage, "FREE_AGENCY");
+  assert.equal(league().pendingContractDecisions.length, 0);
+  assert.equal(league().pendingSeasonRollover, null);
+  assert.ok(league().freeAgents.some(player => player.id === skippedId) ||
+    league().teams.some(team => team.id !== league().userTeamId &&
+      team.roster.some(player => player.id === skippedId)),
+  "unsigned expiring players should leave the user roster for free agency, even if AI signs them immediately");
   const resignedPlayer = league().teams[league().userTeamId].roster.find(player => player.id === resignId);
   assert.equal(resignedPlayer.contract.yearsLeft, resignOffer.years,
     "a re-signed contract should start at its full term in the next season");
@@ -497,7 +529,14 @@ test("full regular season advances through the NFL playoff bracket", async () =>
   assert.equal(retainedPracticeSquadPlayer.squad, "PS");
   assert.equal(retainedPracticeSquadPlayer.contract.yearsLeft, 1);
   assert.ok(league().freeAgents.length > 0, "released and other expiring contracts should enter free agency");
+  assert.equal(vm.runInContext("advanceOffseasonStage()", context), true);
+  assert.equal(league().offseasonStage, "DRAFT", "draft weekend should follow free agency");
+  assert.equal(vm.runInContext("advanceOffseasonStage()", context), true);
+  assert.equal(league().offseasonStage, "FINAL_ROSTER",
+    "the final roster period should follow draft weekend");
   vm.runInContext("startNextRegularSeason()", context);
+  assert.equal(league().phase, "REGULAR");
+  assert.equal(league().offseasonStage, null);
   league().teams.filter(team => team.id !== league().userTeamId).forEach(team => {
     assert.equal(team.roster.filter(player => player.squad === "ACTIVE").length, 53,
       `${team.city} ${team.name} should replenish its active roster`);
