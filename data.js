@@ -1,36 +1,37 @@
+const FICTIONAL_IDENTITY_VERSION = 2;
 const TEAMS_DATA = [
-  { city:"Buffalo", name:"Bills", conf:"AFC", div:"East", mkt:1.1 },
-  { city:"Miami", name:"Dolphins", conf:"AFC", div:"East", mkt:1.4 },
-  { city:"New England", name:"Patriots", conf:"AFC", div:"East", mkt:1.5 },
-  { city:"New York", name:"Jets", conf:"AFC", div:"East", mkt:1.9 },
-  { city:"Baltimore", name:"Ravens", conf:"AFC", div:"North", mkt:1.2 },
-  { city:"Cincinnati", name:"Bengals", conf:"AFC", div:"North", mkt:1.0 },
-  { city:"Cleveland", name:"Browns", conf:"AFC", div:"North", mkt:1.1 },
-  { city:"Pittsburgh", name:"Steelers", conf:"AFC", div:"North", mkt:1.2 },
-  { city:"Houston", name:"Texans", conf:"AFC", div:"South", mkt:1.5 },
-  { city:"Indianapolis", name:"Colts", conf:"AFC", div:"South", mkt:1.1 },
-  { city:"Jacksonville", name:"Jaguars", conf:"AFC", div:"South", mkt:0.95 },
-  { city:"Tennessee", name:"Titans", conf:"AFC", div:"South", mkt:1.05 },
-  { city:"Denver", name:"Broncos", conf:"AFC", div:"West", mkt:1.3 },
-  { city:"Kansas City", name:"Chiefs", conf:"AFC", div:"West", mkt:1.15 },
-  { city:"Las Vegas", name:"Raiders", conf:"AFC", div:"West", mkt:1.35 },
-  { city:"Los Angeles", name:"Chargers", conf:"AFC", div:"West", mkt:1.7 },
-  { city:"Dallas", name:"Cowboys", conf:"NFC", div:"East", mkt:1.95 },
-  { city:"New York", name:"Giants", conf:"NFC", div:"East", mkt:1.9 },
-  { city:"Philadelphia", name:"Eagles", conf:"NFC", div:"East", mkt:1.6 },
-  { city:"Washington", name:"Commanders", conf:"NFC", div:"East", mkt:1.5 },
-  { city:"Chicago", name:"Bears", conf:"NFC", div:"North", mkt:1.75 },
-  { city:"Detroit", name:"Lions", conf:"NFC", div:"North", mkt:1.25 },
-  { city:"Green Bay", name:"Packers", conf:"NFC", div:"North", mkt:0.9 },
-  { city:"Minnesota", name:"Vikings", conf:"NFC", div:"North", mkt:1.25 },
-  { city:"Atlanta", name:"Falcons", conf:"NFC", div:"South", mkt:1.45 },
-  { city:"Carolina", name:"Panthers", conf:"NFC", div:"South", mkt:1.1 },
-  { city:"New Orleans", name:"Saints", conf:"NFC", div:"South", mkt:1.0 },
-  { city:"Tampa Bay", name:"Buccaneers", conf:"NFC", div:"South", mkt:1.2 },
-  { city:"Arizona", name:"Cardinals", conf:"NFC", div:"West", mkt:1.35 },
-  { city:"Los Angeles", name:"Rams", conf:"NFC", div:"West", mkt:1.75 },
-  { city:"San Francisco", name:"49ers", conf:"NFC", div:"West", mkt:1.7 },
-  { city:"Seattle", name:"Seahawks", conf:"NFC", div:"West", mkt:1.35 }
+  { city:"Alder Bay", name:"Arrows", abbr:"ABY", conf:"Federal", div:"East", mkt:1.1, primary:"#2E7D32", secondary:"#DCE775" },
+  { city:"Crownvale", name:"Kings", abbr:"CVL", conf:"Federal", div:"East", mkt:1.4, primary:"#6A1B9A", secondary:"#F2C94C" },
+  { city:"Nova Point", name:"Voyagers", abbr:"NVP", conf:"Federal", div:"East", mkt:1.5, primary:"#1565C0", secondary:"#90CAF9" },
+  { city:"Solport", name:"Suns", abbr:"SLP", conf:"Federal", div:"East", mkt:1.9, primary:"#EF6C00", secondary:"#FFCC80" },
+  { city:"Frostgate", name:"Furies", abbr:"FGT", conf:"Federal", div:"North", mkt:1.2, primary:"#5C6BC0", secondary:"#C5CAE9" },
+  { city:"Iron Hollow", name:"Forgemen", abbr:"IHL", conf:"Federal", div:"North", mkt:1.0, primary:"#455A64", secondary:"#FF8A65" },
+  { city:"Lake Caldera", name:"Volcanoes", abbr:"LCK", conf:"Federal", div:"North", mkt:1.1, primary:"#7B1FA2", secondary:"#FFB74D" },
+  { city:"Copper Ridge", name:"Riveters", abbr:"CPR", conf:"Federal", div:"North", mkt:1.2, primary:"#A15C38", secondary:"#D7CCC8" },
+  { city:"Gulfhaven", name:"Tide", abbr:"GFH", conf:"Federal", div:"South", mkt:1.5, primary:"#00838F", secondary:"#80CBC4" },
+  { city:"Palm Vista", name:"Palms", abbr:"PVT", conf:"Federal", div:"South", mkt:1.1, primary:"#558B2F", secondary:"#C5E1A5" },
+  { city:"Redwater", name:"Corsairs", abbr:"RWT", conf:"Federal", div:"South", mkt:0.95, primary:"#B71C1C", secondary:"#F48FB1" },
+  { city:"Cypress Reach", name:"Swifts", abbr:"CSR", conf:"Federal", div:"South", mkt:1.05, primary:"#00796B", secondary:"#B2DFDB" },
+  { city:"High Mesa", name:"Outlaws", abbr:"HMS", conf:"Federal", div:"West", mkt:1.3, primary:"#5D4037", secondary:"#FFE082" },
+  { city:"Golden Bluff", name:"Goldbacks", abbr:"GBF", conf:"Federal", div:"West", mkt:1.15, primary:"#C28A00", secondary:"#FFF176" },
+  { city:"Silver Coast", name:"Shoreline", abbr:"SVC", conf:"Federal", div:"West", mkt:1.35, primary:"#607D8B", secondary:"#CFD8DC" },
+  { city:"Redwood Bay", name:"Redwoods", abbr:"RWB", conf:"Federal", div:"West", mkt:1.7, primary:"#33691E", secondary:"#AED581" },
+  { city:"Bellemont", name:"Bells", abbr:"BLM", conf:"Continental", div:"East", mkt:1.95, primary:"#283593", secondary:"#BBDEFB" },
+  { city:"Harborview", name:"Captains", abbr:"HBV", conf:"Continental", div:"East", mkt:1.9, primary:"#01579B", secondary:"#81D4FA" },
+  { city:"Juniper City", name:"Jays", abbr:"JPC", conf:"Continental", div:"East", mkt:1.6, primary:"#00695C", secondary:"#B2DFDB" },
+  { city:"Stonebridge", name:"Sentinels", abbr:"STB", conf:"Continental", div:"East", mkt:1.5, primary:"#4527A0", secondary:"#CE93D8" },
+  { city:"Northwind", name:"Cyclones", abbr:"NWN", conf:"Continental", div:"North", mkt:1.75, primary:"#0277BD", secondary:"#B3E5FC" },
+  { city:"Timberline", name:"Loggers", abbr:"TML", conf:"Continental", div:"North", mkt:1.25, primary:"#4E342E", secondary:"#D7CCC8" },
+  { city:"Greenhaven", name:"Lanterns", abbr:"GVN", conf:"Continental", div:"North", mkt:0.9, primary:"#1B5E20", secondary:"#A5D6A7" },
+  { city:"Frostlake", name:"Auroras", abbr:"FTL", conf:"Continental", div:"North", mkt:1.25, primary:"#283593", secondary:"#80DEEA" },
+  { city:"Marigold", name:"Hawks", abbr:"MRG", conf:"Continental", div:"South", mkt:1.45, primary:"#AD1457", secondary:"#F8BBD0" },
+  { city:"Foxhaven", name:"Foxes", abbr:"FXH", conf:"Continental", div:"South", mkt:1.1, primary:"#8E24AA", secondary:"#CE93D8" },
+  { city:"Saint Orin", name:"Oracles", abbr:"SOR", conf:"Continental", div:"South", mkt:1.0, primary:"#3949AB", secondary:"#FFD54F" },
+  { city:"Sunridge", name:"Sunbirds", abbr:"SNR", conf:"Continental", div:"South", mkt:1.2, primary:"#D84315", secondary:"#FFCC80" },
+  { city:"Cinder Mesa", name:"Embers", abbr:"CMS", conf:"Continental", div:"West", mkt:1.35, primary:"#BF360C", secondary:"#FFAB91" },
+  { city:"Lumen Bay", name:"Lancers", abbr:"LMB", conf:"Continental", div:"West", mkt:1.75, primary:"#37474F", secondary:"#FFE082" },
+  { city:"Summit City", name:"Peak", abbr:"SMC", conf:"Continental", div:"West", mkt:1.7, primary:"#6D4C41", secondary:"#E1BEE7" },
+  { city:"Seabrook", name:"Sirens", abbr:"SBK", conf:"Continental", div:"West", mkt:1.35, primary:"#00897B", secondary:"#80CBC4" }
 ];
 
 const POS_TARGETS = { QB:3, RB:4, WR:6, TE:3, OL:9, DL:8, LB:7, CB:6, S:4, K:1, P:1, LS:1 };
@@ -40,8 +41,55 @@ const MAX_SAVE_SLOTS = 5;
 const SAVE_DATABASE_NAME = "gridiron_gm_saves";
 const SAVE_OBJECT_STORE = "franchises";
 const PLAYER_STAT_KEYS = ["games","passAtt","passCmp","passYds","passTD","ints","rushAtt","rushYds","rushTD","recTargets","rec","recYds","recTD","tackles","sacks","defInts","fumLost","forcedFumbles","penalties","penYds"];
-const FIRST_NAMES = ["Jalen","Marcus","Devon","Trey","Caleb","Bryce","Drake","Derrick","Aidan","Micah","Justin","Tyreek","CeeDee","Puka","Amon-Ra","Brock","Sauce","Patrick","Lamar","Josh","Bijan","Jahmyr","Maxx","Nick","Fred","Roquan","Kyle","Trent","Penei","Creed","Zack","Quenton","Myles","TJ","Chris","Dexter","Jaire","Pat","Derek","Antoine","Jessie","Budda","Evan","Tyler","Jake","Cam","Cole","Sam","Will","Jordan","DeVonta","Garrett","Malik","Rome","Marvin","Joe","Tua","Dak","Jared","Baker"];
-const LAST_NAMES = ["Carter","Williams","Smith","Johnson","Brown","Jones","Davis","Miller","Wilson","Moore","Taylor","Anderson","Thomas","Jackson","White","Harris","Martin","Thompson","Garcia","Martinez","Robinson","Clark","Rodriguez","Lewis","Lee","Walker","Hall","Allen","Young","Hernandez","King","Wright","Lopez","Hill","Scott","Green","Adams","Baker","Gonzalez","Nelson","Mitchell","Perez","Roberts","Turner","Phillips","Campbell","Parker","Evans","Edwards","Collins","Stewart","Sanchez","Morris","Rogers","Reed","Cook","Morgan","Bell","Murphy","Bailey"];
+const FIRST_NAMES = ["Alden","Bran","Caius","Corven","Dael","Emric","Fen","Garrick","Hollis","Iven","Joric","Kael","Lennox","Marek","Nolan","Orin","Perrin","Quill","Riven","Silas","Tavian","Ulric","Vesper","Wilder","Xander","Yoren","Zane","Zevin"];
+const LAST_NAMES = ["Arden","Blackthorn","Brightwell","Calder","Dunmar","Everett","Fairwind","Gale","Hawthorne","Iverson","Jaxley","Kestrel","Larkspur","Marlow","North","Oakley","Pryce","Quarry","Redmond","Stonefield","Talis","Vale","Weston","Whitlock","York","Zander"];
+const generateFictionalName = () => `${pick(FIRST_NAMES)} ${pick(LAST_NAMES)}`;
+
+function migrateFictionalIdentity(game) {
+  if (!game || !Array.isArray(game.teams)) return game;
+  if (game.fictionalIdentityVersion >= FICTIONAL_IDENTITY_VERSION) return game;
+  game.fictionalIdentityVersion = FICTIONAL_IDENTITY_VERSION;
+  const migratedPlayerNames = new Map();
+  const migratePlayerName = player => {
+    if (!player) return;
+    if (player.id && migratedPlayerNames.has(player.id)) {
+      player.name = migratedPlayerNames.get(player.id);
+      return;
+    }
+    const name = generateFictionalName();
+    if (player.id) migratedPlayerNames.set(player.id, name);
+    player.name = name;
+  };
+  game.teams.forEach((team, teamId) => {
+    const identity = TEAMS_DATA[teamId];
+    if (!identity) return;
+    team.city = identity.city;
+    team.name = identity.name;
+    team.abbr = identity.abbr;
+    team.conf = identity.conf;
+    team.div = identity.div;
+    team.primary = identity.primary;
+    team.secondary = identity.secondary;
+    team.marketSize = identity.mkt;
+    if (team.stadium) team.stadium.name = `${identity.city} ${identity.name} Arena`;
+    if (team.staff) {
+      ["hc","oc","dc"].forEach(role => {
+        if (team.staff[role]) team.staff[role].name = generateFictionalName();
+      });
+    }
+    (team.roster || []).forEach(migratePlayerName);
+  });
+  (game.freeAgents || []).forEach(migratePlayerName);
+  (game.draftClass || []).forEach(migratePlayerName);
+  (game.draftHistory || []).forEach(selection => {
+    if (selection.playerId && migratedPlayerNames.has(selection.playerId)) {
+      selection.playerName = migratedPlayerNames.get(selection.playerId);
+    } else {
+      selection.playerName = generateFictionalName();
+    }
+  });
+  return game;
+}
 
 let G = null;
 let activeSaveSlotId = null;
@@ -286,16 +334,16 @@ function generateScheduleLegacy(teams) {
   });
 
   // Four cross-conference division matchups.
-  teams.filter(t => t.conf === "AFC").forEach(team => {
-    const targetDivs = [...new Set(teams.filter(t => t.conf === "NFC").map(t => t.div))];
+  teams.filter(t => t.conf === "Federal").forEach(team => {
+    const targetDivs = [...new Set(teams.filter(t => t.conf === "Continental").map(t => t.div))];
     targetDivs.forEach((targetDiv, index) => {
-      const pool = teams.filter(t => t.conf === "NFC" && t.div === targetDiv);
+      const pool = teams.filter(t => t.conf === "Continental" && t.div === targetDiv);
       addUnique(team.id, pool[(team.id + index) % pool.length].id);
     });
   });
 
   // Seven rotating same-conference opponents outside the division.
-  ["AFC", "NFC"].forEach(conf => {
+  ["Federal", "Continental"].forEach(conf => {
     const confTeams = teams.filter(t => t.conf === conf);
     confTeams.forEach(team => {
       const candidates = confTeams
@@ -385,7 +433,7 @@ function generateSchedule(teams) {
   }
 
   // Seven conference games using balanced, non-division pairings.
-  ["AFC", "NFC"].forEach(conf => {
+  ["Federal", "Continental"].forEach(conf => {
     const groups = divisionGroups.filter(group => group[0].conf === conf);
     if (groups.length !== 4 || groups.some(group => group.length !== 4)) {
       throw new Error(`Cannot build a 17-game schedule for ${conf}: expected four divisions of four teams.`);
@@ -404,11 +452,11 @@ function generateSchedule(teams) {
   });
 
   // Four distinct interconference opponents per team.
-  const afc = shuffle(teams.filter(team => team.conf === "AFC"));
-  const nfc = shuffle(teams.filter(team => team.conf === "NFC"));
+  const federal = shuffle(teams.filter(team => team.conf === "Federal"));
+  const continental = shuffle(teams.filter(team => team.conf === "Continental"));
   for (let roundIndex = 0; roundIndex < 4; roundIndex++) {
     for (let i = 0; i < 16; i++) {
-      rounds[13 + roundIndex].push(makeGame(afc[i], nfc[(i + roundIndex * 4) % 16]));
+      rounds[13 + roundIndex].push(makeGame(federal[i], continental[(i + roundIndex * 4) % 16]));
     }
   }
 
@@ -448,7 +496,7 @@ function generateSchedule(teams) {
     }
   }
 
-  // Move one game per team from Weeks 5–14 to Week 18 to create NFL-style byes.
+  // Move one game per team from Weeks 5–14 to Week 18 to create league-style byes.
   function chooseByeGames() {
     const byeWeeks = Array.from({ length: 10 }, (_, index) => index + 4);
     const gamesPerWeek = shuffle([2, 2, 2, 2, 2, 2, 1, 1, 1, 1]);
@@ -565,11 +613,12 @@ function initNewLeague(userTeamIdx = 31) {
     });
 
     return {
-      id: idx, city: t.city, name: t.name, conf: t.conf, div: t.div, marketSize: t.mkt,
+      id: idx, city: t.city, name: t.name, abbr: t.abbr, conf: t.conf, div: t.div,
+      marketSize: t.mkt, primary: t.primary, secondary: t.secondary,
       wins: 0, losses: 0, pf: 0, pa: 0,
       cash: 85.0, rolloverCap: round1(rand(4, 15)),
       deadCapCurrent: 0, deadCapNext: 0,
-      stadium: { name: t.city + " Field", capacity: Math.round(62000 + t.mkt * 6000), tier: 1 },
+      stadium: { name: t.city + " " + t.name + " Arena", capacity: Math.round(62000 + t.mkt * 6000), tier: 1 },
       staff: {
         hc: { name: pick(FIRST_NAMES)+" "+pick(LAST_NAMES), rating: rand(65,88), salary: 6.5 },
         oc: { name: pick(FIRST_NAMES)+" "+pick(LAST_NAMES), rating: rand(62,86), salary: 2.5 },
@@ -583,6 +632,7 @@ function initNewLeague(userTeamIdx = 31) {
 
   G = {
     year: 2026, week: 1, phase: "REGULAR", userTeamId: userTeamIdx,
+    fictionalIdentityVersion: FICTIONAL_IDENTITY_VERSION,
     offseasonStage: null,
     scheduleRulesVersion: SCHEDULE_RULES_VERSION,
     playoffs: null, champions: [], freeAgents: [],
@@ -655,17 +705,24 @@ function putSaveSlot(slotId, game) {
 
 function getSaveSlots() {
   return openSaveDatabase().then(database => readSaveRecords(database)).then(records => {
+    records.forEach(record => {
+      if (record.game) migrateFictionalIdentity(record.game);
+    });
     const slots = Array.from({ length: MAX_SAVE_SLOTS }, (_, index) => {
       const savedSlot = records.find(record => record.id === index + 1);
       return { id: index + 1, game: savedSlot ? savedSlot.game : null };
     });
+    const migrationWrites = records
+      .filter(record => record.game && record.game.fictionalIdentityVersion === FICTIONAL_IDENTITY_VERSION)
+      .map(record => putSaveSlot(record.id, record.game));
     const legacySave = localStorage.getItem("gridiron_gm_save_v1");
-    if (!legacySave) return slots;
+    if (!legacySave) return Promise.all(migrationWrites).then(() => slots);
     if (slots[0].game) {
       localStorage.removeItem("gridiron_gm_save_v1");
-      return slots;
+      return Promise.all(migrationWrites).then(() => slots);
     }
     const legacyGame = JSON.parse(legacySave);
+    migrateFictionalIdentity(legacyGame);
     return putSaveSlot(1, legacyGame).then(() => {
       localStorage.removeItem("gridiron_gm_save_v1");
       slots[0].game = legacyGame;

@@ -514,12 +514,21 @@ test("generates realistic passing and rushing volume across a 17-game season", a
   assert.equal(result.rushYds / result.rushAtt, 4);
   assert.equal(result.targetsAreConsistent, true);
 });
-test("full regular season advances through the NFL playoff bracket", async () => {
+test("full regular season advances through the league playoff bracket", async () => {
   const context = await createGame();
   const league = () => vm.runInContext("G", context);
   const schedule = league().schedule;
   const teamGameCounts = Array(32).fill(0);
   const teamByeCounts = Array(32).fill(0);
+
+  assert.equal(league().teams.length, 32);
+  assert.equal(new Set(league().teams.map(team => team.abbr)).size, 32);
+  league().teams.forEach((team, teamId) => {
+    assert.equal(team.id, teamId);
+    assert.ok(team.city && team.name && team.stadium.name);
+    assert.ok(team.conf === "Federal" || team.conf === "Continental");
+    assert.match(team.stadium.name, new RegExp(team.city));
+  });
 
   assert.equal(schedule.length, 18);
   schedule.forEach((week, weekIndex) => {
@@ -550,7 +559,7 @@ test("full regular season advances through the NFL playoff bracket", async () =>
 
   const seeds = league().playoffs.seeds;
   const seedByTeamId = {};
-  ["AFC", "NFC"].forEach(conf => {
+  ["Federal", "Continental"].forEach(conf => {
     assert.equal(seeds[conf].length, 7);
     assert.equal(seeds[conf].filter(entry => entry.divisionWinner).length, 4);
     assert.equal(seeds[conf].filter(entry => !entry.divisionWinner).length, 3);
@@ -570,7 +579,7 @@ test("full regular season advances through the NFL playoff bracket", async () =>
   league().teams.forEach((team, index) => {
     assert.deepEqual([team.wins, team.losses, team.pf, team.pa], regularRecords[index]);
   });
-  ["AFC", "NFC"].forEach(conf => {
+  ["Federal", "Continental"].forEach(conf => {
     const wildCardWinners = league().playoffs.rounds[0]
       .filter(game => league().teams[game.homeId].conf === conf)
       .map(game => game.winnerId);
