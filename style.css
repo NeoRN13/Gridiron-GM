@@ -63,6 +63,23 @@ select, input {
 .badge.ovr { background: #020617; color: var(--green); }
 .badge.pot { background: #020617; color: var(--accent); }
 
+.negotiation-indicator {
+  border: 1px solid var(--border); border-left: 4px solid var(--muted);
+  border-radius: 8px; background: var(--card-alt); padding: 10px; margin-bottom: 10px;
+}
+.negotiation-indicator .row { padding-top: 0; }
+.negotiation-indicator[data-level="immediate"] { border-left-color: var(--green); }
+.negotiation-indicator[data-level="consider"] { border-left-color: var(--yellow); }
+.negotiation-indicator[data-level="unlikely"] { border-left-color: var(--red); }
+.negotiation-meter { height: 8px; margin: 8px 0; background: #0f172a; border-radius: 999px; overflow: hidden; }
+.negotiation-meter-fill { width: 0; height: 100%; background: var(--muted); transition: width 180ms ease; }
+.negotiation-indicator[data-level="immediate"] .negotiation-meter-fill { background: var(--green); }
+.negotiation-indicator[data-level="consider"] .negotiation-meter-fill { background: var(--yellow); }
+.negotiation-indicator[data-level="unlikely"] .negotiation-meter-fill { background: var(--red); }
+.negotiation-indicator[data-level="immediate"] #negotiationStatus { color: var(--green); }
+.negotiation-indicator[data-level="consider"] #negotiationStatus { color: var(--yellow); }
+.negotiation-indicator[data-level="unlikely"] #negotiationStatus { color: var(--red); }
+
 .tab-bar {
   position: fixed; bottom: 0; left: 0; right: 0; background: #020617;
   border-top: 1px solid var(--border); display: flex; justify-content: space-around; z-index: 30;

@@ -56,6 +56,8 @@ async function createGame(initializeGame = true) {
         innerHTML: "",
         className: "",
         style: {},
+        dataset: {},
+        setAttribute() {},
         classList: { add() {}, remove() {}, toggle() {} }
       });
     }
@@ -63,7 +65,6 @@ async function createGame(initializeGame = true) {
   };
   const context = vm.createContext({
     alert(message) { throw new Error(message); },
-    confirm() { return true; },
     document: {
       getElementById,
       querySelectorAll() { return []; }
@@ -119,6 +120,22 @@ test("supports independent save slots and migrates an existing single save", asy
   assert.equal(storage.has("gridiron_gm_save_v1"), false);
 });
 
+test("confirms destructive save actions with an in-app modal", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  await run("startNewGameInSlot(1, 31)");
+  await run("saveWriteQueue");
+
+  await run("deleteSaveSlot(1)");
+  assert.match(run('document.getElementById("modalContent").innerHTML'), /Delete franchise save/);
+  await run("resolveConfirmation(false)");
+  assert.ok((await run("getSaveSlots()"))[0].game, "canceling should preserve the save");
+
+  await run("deleteSaveSlot(1)");
+  await run("resolveConfirmation(true)");
+  assert.equal((await run("getSaveSlots()"))[0].game, null, "confirming should delete the save");
+});
+
 test("negotiates free-agent contracts using player value, priorities, and cap limits", async () => {
   const context = await createGame();
   const run = script => vm.runInContext(script, context);
@@ -144,6 +161,19 @@ test("negotiates free-agent contracts using player value, priorities, and cap li
     run("getPlayerMarketAav({ pos: 'RB', ovr: 93, age: 27 })"));
 
   const offer = { years: 3, baseSalary: 20, signingBonus: 0, playingTimeBonus: 0, milestoneBonus: 0 };
+  player.preferences.basePay = 100;
+  const basePayPreferenceScore = run(`evaluateFreeAgentOffer(G.freeAgents[0], G.teams[31], ${JSON.stringify({
+    years: 3, baseSalary: 20, signingBonus: 0, playingTimeBonus: 0, milestoneBonus: 0
+  })}).score`);
+  const signingBonusPreferenceScore = run(`evaluateFreeAgentOffer(G.freeAgents[0], G.teams[31], ${JSON.stringify({
+    years: 3, baseSalary: 16, signingBonus: 12, playingTimeBonus: 0, milestoneBonus: 0
+  })}).score`);
+  assert.ok(basePayPreferenceScore > signingBonusPreferenceScore,
+    "players who prefer base pay should favor a higher-base, lower-bonus structure at equal cap hit");
+  assert.equal(run("getNegotiationStatus({ score: 39 }).label"), "Not likely to sign");
+  assert.equal(run("getNegotiationStatus({ score: 46 }).label"), "Will consider the offer");
+  assert.equal(run("getNegotiationStatus({ score: 53 }).label"), "Signs immediately");
+
   const winningTeamScore = run(`evaluateFreeAgentOffer(G.freeAgents[0], G.teams[31], ${JSON.stringify(offer)}).score`);
   league.teams[31].wins = 5;
   league.teams[31].losses = 12;
@@ -177,6 +207,118 @@ test("negotiates free-agent contracts using player value, priorities, and cap li
   )`);
   assert.equal(capRejected.accepted, false);
   assert.match(capRejected.reason, /cap/);
+});
+
+test("previews negotiation cap and positional value and accumulates career stats once", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  const previewAndComparison = JSON.parse(JSON.stringify(run(`
+    G.teams.forEach(team => { team.roster = []; });
+    const player = genPlayer("TE", false, "depth");
+    player.id = "negotiation_preview_player";
+    player.ovr = 93;
+    player.age = 27;
+    player.stats.games = 17;
+    player.stats.rec = 64;
+    player.stats.recTargets = 82;
+    player.stats.recYds = 810;
+    player.stats.penalties = 3;
+    player.stats.penYds = 25;
+    player.careerStats.rec = 64;
+    player.careerStats.recTargets = 82;
+    player.careerStats.recYds = 810;
+    player.careerStats.penalties = 3;
+    player.careerStats.penYds = 25;
+    player.lastSeasonYear = G.year - 1;
+    G.freeAgents = [player];
+    G.phase = "OFFSEASON";
+    G.leagueBaseCap = 300;
+    G.teams[0].rolloverCap = 0;
+    G.teams[0].deadCapCurrent = 0;
+    G.teams[1].roster = [10, 12, 14].map((salary, index) => ({
+      id: "peer_" + index,
+      pos: "TE",
+      ovr: 92 + index,
+      age: 26 + index,
+      squad: "ACTIVE",
+      contract: { baseSalary: salary, proratedBonus: 2 }
+    }));
+    const offer = { years: 3, baseSalary: 20, signingBonus: 6 };
+    const preview = getNegotiationCapPreview(G.teams[0], offer);
+    const comparison = getPositionContractComparison(player, preview.capHit);
+    openFreeAgentNegotiationModal(player.id);
+    document.getElementById("negYears").value = 2;
+    document.getElementById("negBaseSalary").value = 18;
+    document.getElementById("negSigningBonus").value = 4;
+    updateNegotiationPreview(player.id);
+    return {
+      preview,
+      comparison,
+      modal: document.getElementById("modalContent").innerHTML,
+      updatedCapHit: document.getElementById("negCapHit").textContent,
+      updatedCapAfter: document.getElementById("negCapAfter").textContent
+    };
+  `)));
+  assert.deepEqual(previewAndComparison.preview, { capBefore: 300, capHit: 22, capAfter: 278 });
+  assert.equal(previewAndComparison.comparison.averageCapHit, 14);
+  assert.equal(previewAndComparison.comparison.count, 3);
+  assert.equal(previewAndComparison.comparison.difference, -8);
+  assert.equal(previewAndComparison.updatedCapHit, "$20.0M/yr");
+  assert.equal(previewAndComparison.updatedCapAfter, "$280.0M");
+  assert.match(previewAndComparison.modal, /Season and Career Stats/);
+  assert.match(previewAndComparison.modal, /penalties \(25 yds\)/);
+  assert.match(previewAndComparison.modal, /Available cap before offer/);
+  assert.match(previewAndComparison.modal, /Comparable average cap hit/);
+
+  const careerTotals = JSON.parse(JSON.stringify(run(`
+    const player = genPlayer("TE", false, "depth");
+    G.teams[0].roster = [player];
+    player.stats.games = 17;
+    player.stats.penalties = 4;
+    player.stats.penYds = 30;
+    addCurrentSeasonToCareer(player, G.year);
+    addCurrentSeasonToCareer(player, G.year);
+    const firstSeason = { games: player.careerStats.games, penalties: player.careerStats.penalties, penYds: player.careerStats.penYds };
+    player.stats.games = 16;
+    player.stats.penalties = 2;
+    player.stats.penYds = 15;
+    addCurrentSeasonToCareer(player, G.year + 1);
+    return {
+      firstSeason,
+      afterSecondSeason: {
+        games: player.careerStats.games,
+        penalties: player.careerStats.penalties,
+        penYds: player.careerStats.penYds
+      }
+    };
+  `)));
+  assert.deepEqual(careerTotals.firstSeason, { games: 17, penalties: 4, penYds: 30 });
+  assert.deepEqual(careerTotals.afterSecondSeason, { games: 33, penalties: 6, penYds: 45 });
+});
+
+test("migrates completed-season player stats into career totals for existing saves", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  const legacyGame = JSON.parse(JSON.stringify(run("G")));
+  legacyGame.phase = "OFFSEASON";
+  legacyGame.year = 2025;
+  const player = legacyGame.teams[legacyGame.userTeamId].roster[0];
+  delete player.careerStats;
+  delete player.careerStatsLastAddedYear;
+  delete player.lastSeasonYear;
+  player.stats.games = 17;
+  player.stats.penalties = 5;
+  player.stats.penYds = 40;
+  context.legacyGame = legacyGame;
+  await run("putSaveSlot(1, legacyGame)");
+  await run("loadSaveSlot(1)");
+
+  const migratedPlayer = run(`G.teams[G.userTeamId].roster[0]`);
+  assert.equal(migratedPlayer.careerStats.games, 17);
+  assert.equal(migratedPlayer.careerStats.penalties, 5);
+  assert.equal(migratedPlayer.careerStats.penYds, 40);
+  assert.equal(migratedPlayer.careerStatsLastAddedYear, 2025);
+  assert.equal(migratedPlayer.lastSeasonYear, 2025);
 });
 
 test("full regular season advances through the NFL playoff bracket", async () => {
