@@ -326,6 +326,48 @@ test("migrates completed-season player stats into career totals for existing sav
   assert.equal(migratedPlayer.lastSeasonYear, 2025);
 });
 
+test("generates realistic passing and rushing volume across a 17-game season", async () => {
+  const context = await createGame();
+  const result = JSON.parse(JSON.stringify(vm.runInContext(`
+    (() => {
+      const qb = genPlayer("QB", false, "star");
+      const rbs = [genPlayer("RB", false, "star"), genPlayer("RB", false, "starter")];
+      const targets = [
+        genPlayer("WR", false, "starter"),
+        genPlayer("WR", false, "starter"),
+        genPlayer("TE", false, "starter")
+      ];
+      G.teams[0].roster = [qb, ...rbs, ...targets];
+      G.teams[1].roster = [];
+      Math.random = () => 0.5;
+      for (let drive = 0; drive < 17 * 12; drive++) {
+        creditPossessionStats(G.teams[0], G.teams[1], false, false);
+      }
+      const all = G.teams[0].roster.map(player => player.stats);
+      return {
+        passAtt: qb.stats.passAtt,
+        passCmp: qb.stats.passCmp,
+        passYds: qb.stats.passYds,
+        rushAtt: rbs.reduce((total, player) => total + player.stats.rushAtt, 0),
+        rushYds: rbs.reduce((total, player) => total + player.stats.rushYds, 0),
+        recTargets: all.reduce((total, stats) => total + stats.recTargets, 0),
+        receptions: all.reduce((total, stats) => total + stats.rec, 0),
+        receivingYards: all.reduce((total, stats) => total + stats.recYds, 0),
+        targetsAreConsistent: all.every(stats => stats.rec <= stats.recTargets)
+      };
+    })()
+  `, context)));
+
+  assert.equal(result.passAtt, 17 * 12 * 3);
+  assert.equal(result.passCmp, 17 * 12 * 2);
+  assert.equal(result.rushAtt, 17 * 12 * 2);
+  assert.equal(result.receptions, result.passCmp);
+  assert.equal(result.recTargets, result.passAtt);
+  assert.equal(result.receivingYards, result.passYds);
+  assert.equal(result.rushYds / result.rushAtt, 4);
+  assert.equal(result.targetsAreConsistent, true);
+});
+
 test("full regular season advances through the NFL playoff bracket", async () => {
   const context = await createGame();
   const league = () => vm.runInContext("G", context);
