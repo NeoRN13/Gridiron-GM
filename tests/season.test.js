@@ -99,6 +99,54 @@ async function createGame(initializeGame = true) {
   return context;
 }
 
+test("restructures pay cash, conserve proration, and are limited to once per league year", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  run(`globalThis.team = G.teams[G.userTeamId];
+    globalThis.player = team.roster[0];
+    player.age = 24; player.squad = 'ACTIVE';
+    player.contract = {yearsLeft: 6, originalYears: 6, baseSalary: 10, proratedBonus: 1};
+    team.cash = 50;`);
+  assert.equal(run("restructureContract(player.id)"), true);
+  assert.equal(run("player.contract.baseSalary"), 1.1);
+  assert.equal(run("team.cash"), 41.1);
+  assert.equal(run("getRemainingProratedBonus(player.contract)"), 14.9);
+  assert.equal(run("getCutDeadCap(player).postJuneNow"), 2.8);
+  assert.equal(run("getCutDeadCap(player).postJuneNext"), 12.1);
+  assert.equal(run("player.contract.bonusProrationSchedule.length"), 6);
+  assert.equal(run("player.contract.bonusProrationSchedule[5]"), 1);
+  assert.throws(() => run("restructureContract(player.id)"), /already been restructured/);
+  assert.equal(run("team.cash"), 41.1);
+  await run("saveWriteQueue");
+  await run("loadSaveSlot(1)");
+  run("team = G.teams[G.userTeamId]; player = team.roster[0]");
+  assert.throws(() => run("restructureContract(player.id)"), /already been restructured/);
+  run("beginContractDecisions(); processSeasonRolloverAndCap()");
+  assert.equal(run("player.restructuredThisYear"), false);
+  assert.equal(run("player.contract.yearsLeft"), 5);
+  assert.equal(run("player.contract.baseSalary"), 10);
+  assert.equal(run("getRemainingProratedBonus(player.contract)"), 12.1);
+});
+
+test("restructures update a pending rollover and project the restored base salary", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  run(`globalThis.team = G.teams[G.userTeamId];
+    globalThis.player = team.roster[0];
+    player.squad = 'ACTIVE';
+    player.contract = {yearsLeft: 4, originalYears: 4, baseSalary: 10, proratedBonus: 0};
+    team.cash = 50;
+    beginContractDecisions();
+    globalThis.previousRollover = G.pendingSeasonRollover.rolloverCaps[team.id];
+    restructureContract(player.id);`);
+  assert.ok(Math.abs(run("G.pendingSeasonRollover.rolloverCaps[team.id] - previousRollover") - 6.6) < 0.00001);
+  assert.equal(run("player.contract.baseSalaryAfterRestructure"), 10);
+  assert.equal(run("player.contract.bonusProrationSchedule[1]"), 2.2);
+  const projected = run("getProjectedTeamCapSpace(team)");
+  run("player.contract.baseSalaryAfterRestructure = player.contract.baseSalary");
+  assert.ok(Math.abs(run("getProjectedTeamCapSpace(team)") - projected - 8.9) < 0.00001);
+});
+
 test("post-June 1 designations split bonus, persist, and reset once at rollover", async () => {
   const context = await createGame();
   const run = script => vm.runInContext(script, context);

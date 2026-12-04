@@ -1438,10 +1438,7 @@ function openPlayerModal(playerId) {
   if (!p) return;
   const dead = getCutDeadCap(p);
   const postJune1CutsRemaining = getPostJune1CutsRemaining(t);
-  const canRestructure = p.squad === "ACTIVE" && p.contract.yearsLeft >= 2 && p.contract.baseSalary > 1.2;
-  const spreadYrs = Math.min(5, p.contract.yearsLeft);
-  const convertible = round1(p.contract.baseSalary - Math.max(0.5, 1.1 - getGmModifier("restructure")));
-  const restructureSave = canRestructure ? round1(convertible - round1(convertible / spreadYrs)) : 0;
+  const restructureTerms = getRestructureTerms(p, t);
   const incentives = p.contract.incentives || {};
   const hasIncentives = (incentives.playingTime || 0) > 0 || (incentives.milestone || 0) > 0;
 
@@ -1483,7 +1480,7 @@ function openPlayerModal(playerId) {
         : `<button class="secondary" onclick="toggleSquad('${p.id}')">
             ${p.squad === "PS" ? "Promote to 53-Man Active Roster" : "Demote to 16-Man Practice Squad"}
           </button>`}
-      ${canRestructure ? `<button class="success" onclick="restructureContract('${p.id}')">Restructure Base to Bonus (Save ${fmtM(restructureSave)} Now)</button>` : ""}
+      ${!restructureTerms.reason ? `<button class="success" onclick="restructureContract('${p.id}')">Restructure Base to Bonus (Save ${fmtM(restructureTerms.savings)} Now)</button>` : ""}
       <button class="danger" onclick="cutPlayer('${p.id}', false)">Release Player (Standard Cut)</button>
       ${p.contract.yearsLeft > 1 && p.squad === "ACTIVE" ? `<button class="secondary" ${postJune1CutsRemaining === 0 ? "disabled" : ""} onclick="cutPlayer('${p.id}', true)">Designate Post-June 1 Cut (${postJune1CutsRemaining}/2 remaining)</button>` : ""}
       <button class="secondary" onclick="closeModal()">Close</button>

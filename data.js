@@ -1146,14 +1146,22 @@ function getTeamCapInfo(team) {
 }
 
 function getCutDeadCap(player) {
-  const yrs = player.contract.yearsLeft;
   const perYr = player.contract.proratedBonus;
-  const totalAccel = round1(Math.max(yrs * perYr, player.contract.guaranteedAmount || 0));
+  const remainingBonus = getRemainingProratedBonus(player.contract);
+  const totalAccel = round1(Math.max(remainingBonus, player.contract.guaranteedAmount || 0));
   const currentHit = round1(player.contract.baseSalary + perYr);
   return {
     totalAccel, currentHit, netSavingsNow: round1(currentHit - totalAccel),
-    postJuneNow: perYr, postJuneNext: round1(Math.max(0, yrs - 1) * perYr)
+    postJuneNow: perYr, postJuneNext: round1(Math.max(0, remainingBonus - perYr))
   };
+}
+
+function getRemainingProratedBonus(contract) {
+  if (Array.isArray(contract.bonusProrationSchedule)) {
+    return round1(contract.bonusProrationSchedule.slice(0, contract.yearsLeft)
+      .reduce((sum, amount) => sum + amount, 0));
+  }
+  return round1(Math.max(0, contract.yearsLeft) * contract.proratedBonus);
 }
 
 function getPostJune1CutsRemaining(team) {

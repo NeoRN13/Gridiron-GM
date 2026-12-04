@@ -972,7 +972,11 @@ function getProjectedTeamCapSpace(team) {
     if (player.squad === "ACTIVE") {
       const contract = player.pendingContract || player.contract;
       if (!player.pendingContract && player.contract.yearsLeft <= 1) return total;
-      return total + contract.baseSalary + contract.proratedBonus;
+      const bonus = !player.pendingContract && Array.isArray(contract.bonusProrationSchedule)
+        ? contract.bonusProrationSchedule[1] || 0 : contract.proratedBonus;
+      const base = !player.pendingContract && Number.isFinite(contract.baseSalaryAfterRestructure)
+        ? contract.baseSalaryAfterRestructure : contract.baseSalary;
+      return total + base + bonus;
     }
     if (player.pendingContract) return total + 0.3;
     return player.contract.yearsLeft > 1 ? total + 0.3 : total;
@@ -1805,7 +1809,16 @@ function processSeasonRolloverAndCap() {
         delete p.pendingContract;
       } else {
         p.contract.yearsLeft -= 1;
+        if (Number.isFinite(p.contract.baseSalaryAfterRestructure)) {
+          p.contract.baseSalary = p.contract.baseSalaryAfterRestructure;
+          delete p.contract.baseSalaryAfterRestructure;
+        }
+        if (Array.isArray(p.contract.bonusProrationSchedule)) {
+          p.contract.bonusProrationSchedule.shift();
+          p.contract.proratedBonus = p.contract.bonusProrationSchedule[0] || 0;
+        }
       }
+      p.restructuredThisYear = false;
       if (Number.isFinite(p.contract.guaranteedAmount) && p.contract.guaranteePercentage) {
         const annualGuarantee = (p.contract.baseSalary + p.contract.proratedBonus) *
           p.contract.guaranteePercentage;
@@ -1817,7 +1830,7 @@ function processSeasonRolloverAndCap() {
       report.players.push(entry);
       if (entry.retired) {
         report.retirements.push(entry);
-        t.deadCapCurrent = round1(t.deadCapCurrent + p.contract.proratedBonus * p.contract.yearsLeft);
+        t.deadCapCurrent = round1(t.deadCapCurrent + getRemainingProratedBonus(p.contract));
         return false;
       }
       if (p.pendingRelease) {
@@ -1887,15 +1900,47 @@ function cutPlayer(playerId, postJune1 = false) {
   return true;
 }
 
+function getRestructureTerms(player, team) {
+  if (!player || player.squad !== "ACTIVE" || player.contract.yearsLeft < 2) {
+    return { reason: "Restructures require an active player with at least two contract years remaining." };
+  }
+  if (player.restructuredThisYear) return { reason: "This player has already been restructured this league year." };
+  const minimum = Math.max(0.9, round1(1.1 - (team.id === G.userTeamId ? getGmModifier("restructure") : 0)));
+  const convertible = round1(player.contract.baseSalary - minimum);
+  if (convertible <= 0) return { reason: "The player's base salary is already at the minimum." };
+  if (team.cash < convertible) return { reason: "Insufficient team cash to pay the signing bonus." };
+  const years = Math.min(5, player.contract.yearsLeft);
+  const tenths = Math.round(convertible * 10);
+  const amounts = Array.from({ length: years }, (_, index) =>
+    (Math.floor(tenths / years) + (index < tenths % years ? 1 : 0)) / 10);
+  return { convertible, amounts, savings: round1(convertible - amounts[0]) };
+}
+
 function restructureContract(playerId) {
   const team = G.teams[G.userTeamId];
-  const p = team.roster.find(x => x.id === playerId);
-  if (!p || p.contract.yearsLeft < 2 || p.contract.baseSalary <= 1.2) return;
-  const convertible = round1(p.contract.baseSalary - Math.max(0.5, 1.1 - getGmModifier("restructure")));
-  const spreadYrs = Math.min(5, p.contract.yearsLeft);
-  p.contract.baseSalary = round1(p.contract.baseSalary - convertible);
-  p.contract.proratedBonus = round1(p.contract.proratedBonus + round1(convertible / spreadYrs));
+  const player = team.roster.find(candidate => candidate.id === playerId);
+  const terms = getRestructureTerms(player, team);
+  if (terms.reason) { alert(terms.reason); return false; }
+  const contract = player.contract;
+  const schedule = Array.isArray(contract.bonusProrationSchedule)
+    ? contract.bonusProrationSchedule.slice()
+    : Array.from({ length: contract.yearsLeft }, () => contract.proratedBonus);
+  terms.amounts.forEach((amount, index) => {
+    schedule[index] = round1(schedule[index] + amount);
+  });
+  contract.bonusProrationSchedule = schedule;
+  contract.proratedBonus = schedule[0];
+  contract.baseSalaryAfterRestructure = contract.baseSalary;
+  contract.baseSalary = round1(contract.baseSalary - terms.convertible);
+  player.restructuredThisYear = true;
+  team.cash = round1(team.cash - terms.convertible);
+  if (G.phase === "CONTRACT_DECISIONS" && G.pendingSeasonRollover) {
+    const earned = team.roster.reduce((sum, candidate) => sum + getEarnedIncentives(candidate), 0);
+    G.pendingSeasonRollover.rolloverCaps[team.id] =
+      round1(Math.max(0, getTeamCapInfo(team).space - earned));
+  }
   closeModal(); saveGame(); render();
+  return true;
 }
 
 function toggleSquad(playerId) {
@@ -1914,7 +1959,7 @@ function toggleSquad(playerId) {
   } else {
     if (psCount >= 16) { alert("Practice Squad is full (16/16)."); return; }
     if (p.contract.proratedBonus > 0) {
-      team.deadCapCurrent = round1(team.deadCapCurrent + p.contract.proratedBonus * p.contract.yearsLeft);
+      team.deadCapCurrent = round1(team.deadCapCurrent + getRemainingProratedBonus(p.contract));
       p.contract.proratedBonus = 0;
     }
     p.squad = "PS";
@@ -2042,7 +2087,7 @@ function startNextRegularSeason() {
       if (!lowestRated) break;
       const [player] = team.roster.splice(lowestRated.index, 1);
       team.deadCapCurrent = round1(team.deadCapCurrent +
-        player.contract.proratedBonus * player.contract.yearsLeft);
+        getRemainingProratedBonus(player.contract));
       player.previousTeamId = team.id;
       player.contract.yearsLeft = 0;
       G.freeAgents.push(player);
