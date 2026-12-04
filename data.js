@@ -111,24 +111,139 @@ function genPlayer(pos, isRookie = false, tier = "depth") {
   };
 }
 
+const DRAFT_ROUND_PROFILES = [
+  null,
+  { ovr: [70, 79], pot: [84, 96], grade: [86, 99] },
+  { ovr: [66, 75], pot: [80, 92], grade: [77, 91] },
+  { ovr: [62, 72], pot: [76, 89], grade: [69, 83] },
+  { ovr: [59, 69], pot: [72, 85], grade: [62, 77] },
+  { ovr: [56, 66], pot: [68, 82], grade: [55, 71] },
+  { ovr: [53, 63], pot: [64, 78], grade: [48, 65] },
+  { ovr: [51, 61], pot: [61, 75], grade: [41, 59] }
+];
+const DRAFT_POSITION_POOL = [
+  "QB","RB","RB","WR","WR","WR","TE","OL","OL","OL","OL",
+  "DL","DL","DL","LB","LB","CB","CB","CB","S","S"
+];
+const DRAFT_SPECIAL_POSITIONS = ["K","P","LS"];
+
+function getCombineRatingImpact(grade) {
+  const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+  return {
+    impactOvr: clamp(Math.round((grade - 50) / 12), -4, 4),
+    impactPot: clamp(Math.round((grade - 50) / 8), -6, 6)
+  };
+}
+
+function getDraftProspectRatings(baseOvr, basePot, combine, footballIQ, gameSpeed, developmentImpact, isLateRoundGem) {
+  const ovr = Math.min(82, Math.max(48,
+    baseOvr + combine.impactOvr + Math.round((footballIQ - 70) / 25) + Math.round((gameSpeed - 70) / 25)));
+  const projectedPot = basePot + combine.impactPot + developmentImpact;
+  const pot = Math.min(99, Math.max(ovr, isLateRoundGem ? Math.max(88, projectedPot) : projectedPot));
+  return { ovr, pot };
+}
+
+function genCombineResults(pos) {
+  const fortyRanges = {
+    QB: [4.55, 4.95], RB: [4.35, 4.70], WR: [4.30, 4.65], TE: [4.50, 4.90],
+    OL: [4.85, 5.45], DL: [4.60, 5.15], LB: [4.45, 4.85], CB: [4.28, 4.60],
+    S: [4.35, 4.72], K: [4.55, 5.05], P: [4.60, 5.10], LS: [4.65, 5.15]
+  };
+  const benchAverages = { QB: 17, RB: 20, WR: 18, TE: 23, OL: 29, DL: 28, LB: 24, CB: 17, S: 19, K: 16, P: 16, LS: 19 };
+  const fortyRange = fortyRanges[pos];
+  const forty = Number((fortyRange[0] + Math.random() * (fortyRange[1] - fortyRange[0])).toFixed(2));
+  const bench = rand(14, 36);
+  const vert = rand(28, 42);
+  const shuttle = Number((4.0 + Math.random() * 0.7).toFixed(2));
+  const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+  const expectedForty = (fortyRange[0] + fortyRange[1]) / 2;
+  const speedScore = clamp(50 + (expectedForty - forty) * 55, 10, 99);
+  const strengthScore = clamp(50 + (bench - benchAverages[pos]) * 2.4, 10, 99);
+  const explosionScore = clamp(50 + (vert - 34) * 3, 10, 99);
+  const agilityScore = clamp(50 + (4.35 - shuttle) * 24, 10, 99);
+  const weights = ["OL","DL"].includes(pos) ? [0.2, 0.4, 0.22, 0.18] :
+    ["RB","WR","CB","S"].includes(pos) ? [0.4, 0.12, 0.28, 0.2] :
+    ["K","P","LS"].includes(pos) ? [0.2, 0.05, 0.45, 0.3] : [0.32, 0.25, 0.24, 0.19];
+  const grade = Math.round(
+    speedScore * weights[0] + strengthScore * weights[1] +
+    explosionScore * weights[2] + agilityScore * weights[3]
+  );
+  const ratingImpact = getCombineRatingImpact(grade);
+  return {
+    forty, bench, vert, shuttle, grade,
+    impactOvr: ratingImpact.impactOvr,
+    impactPot: ratingImpact.impactPot
+  };
+}
+
+function genDraftProspect(year, projectedRound, projectedPick) {
+  const profile = projectedRound
+    ? DRAFT_ROUND_PROFILES[projectedRound]
+    : { ovr: [48, 57], pot: [56, 70], grade: [28, 46] };
+  const specialTeamsProspect = (projectedRound >= 6 || !projectedRound) && Math.random() < 0.08;
+  const pos = specialTeamsProspect ? pick(DRAFT_SPECIAL_POSITIONS) : pick(DRAFT_POSITION_POOL);
+  const prospect = genPlayer(pos, true, "depth");
+  const combine = genCombineResults(pos);
+  const isLateRoundGem = projectedRound >= 5 && Math.random() < 0.02;
+  const footballIQ = rand(40, 95);
+  const gameSpeed = rand(45, 95);
+  const developmentRoll = Math.random();
+  const developmentTrait = isLateRoundGem
+    ? developmentRoll < 0.65 ? "Elite" : "High"
+    : developmentRoll < 0.07 ? "Elite" :
+      developmentRoll < 0.29 ? "High" : developmentRoll < 0.82 ? "Normal" : "Limited";
+  const developmentImpact = { Elite: 5, High: 2, Normal: 0, Limited: -4 }[developmentTrait];
+  const baseOvr = rand(profile.ovr[0], profile.ovr[1]);
+  const basePot = isLateRoundGem
+    ? rand(88, 95)
+    : Math.max(baseOvr + 3, rand(profile.pot[0], profile.pot[1]));
+  const ratings = getDraftProspectRatings(
+    baseOvr, basePot, combine, footballIQ, gameSpeed, developmentImpact, isLateRoundGem
+  );
+  const ovr = ratings.ovr;
+  const pot = ratings.pot;
+  const consensusGrade = Math.min(99, Math.max(20,
+    rand(profile.grade[0], profile.grade[1]) + Math.round((combine.grade - 50) * 0.08) -
+    (isLateRoundGem ? rand(4, 9) : 0)));
+
+  prospect.ovr = ovr;
+  prospect.pot = pot;
+  prospect.awareness = footballIQ;
+  prospect.footballIQ = footballIQ;
+  prospect.gameSpeed = gameSpeed;
+  prospect.developmentTrait = developmentTrait;
+  prospect.projectedRound = projectedRound;
+  prospect.projectedPick = projectedPick;
+  prospect.draftable = Boolean(projectedRound);
+  prospect.draftYear = year;
+  prospect.draftGrade = consensusGrade;
+  prospect.lateRoundGem = isLateRoundGem;
+  prospect.draftedBy = null;
+  prospect.scouted = false;
+  prospect.interviewed = false;
+  prospect.combine = combine;
+  const rookieAav = round1(Math.max(0.9, 0.9 + (ovr - 55) * 0.12));
+  prospect.contract = {
+    yearsLeft: 4, originalYears: 4,
+    baseSalary: round1(rookieAav * 0.55),
+    proratedBonus: round1(rookieAav * 0.45 / 4)
+  };
+  return prospect;
+}
+
 function genDraftClass(year) {
-  const positions = ["QB","RB","WR","TE","OL","DL","LB","CB","S","K","P","LS"];
   const prospects = [];
-  for (let i = 0; i < 230; i++) {
-    const pos = i < 180 ? pick(positions.slice(0, 9)) : pick(positions);
-    const p = genPlayer(pos, true, "depth");
-    p.ovr = Math.min(82, Math.max(54, Math.round(78 - (i * 0.09) + rand(-6, 6))));
-    p.pot = Math.min(99, p.ovr + rand(5, 22));
-    p.scouted = false;
-    p.combine = {
-      forty: (pos === "WR" || pos === "CB" || pos === "RB") ? (4.26 + Math.random()*0.32).toFixed(2) :
-             (pos === "OL" || pos === "DL") ? (4.78 + Math.random()*0.48).toFixed(2) : (4.45 + Math.random()*0.35).toFixed(2),
-      bench: rand(14, 36),
-      vert: rand(28, 42)
-    };
-    prospects.push(p);
+  for (let round = 1; round <= 7; round++) {
+    for (let pickNumber = 1; pickNumber <= 32; pickNumber++) {
+      prospects.push(genDraftProspect(year, round, pickNumber));
+    }
   }
-  return prospects.sort((a,b) => (b.ovr + b.pot*0.4 + rand(-8,8)) - (a.ovr + a.pot*0.4));
+  for (let pickNumber = 1; pickNumber <= 6; pickNumber++) {
+    prospects.push(genDraftProspect(year, null, pickNumber));
+  }
+  prospects.sort((a, b) => b.draftGrade - a.draftGrade);
+  prospects.forEach((prospect, index) => { prospect.consensusRank = index + 1; });
+  return prospects;
 }
 function generateScheduleLegacy(teams) {
   const edges = [];
@@ -475,6 +590,7 @@ function initNewLeague(userTeamIdx = 31) {
     leagueBaseCap: baseCap, leagueRevenueIndex: 1.0,
     teams, schedule: generateSchedule(teams),
     lastWeekLogs: [], draftClass: genDraftClass(2026), draftPickIdx: 0,
+    draftYear: null, draftPicks: [], draftHistory: [],
     news: ["2026 Season Ready! Manage your 53-man active roster, 16-man practice squad, cap rollover, and stadium revenue."]
   };
   return saveGame();
