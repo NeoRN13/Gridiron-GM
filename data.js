@@ -107,6 +107,39 @@ const POSITION_ARCHETYPES = {
 };
 const HIDDEN_TRAITS = ["ChipOnShoulder","OffFieldBaggage","WorkoutWarrior","HighMotor","InjuryProne"];
 const OWNER_ARCHETYPES = ["Win-Now","Patient Builder","Penny Pincher","Big Spender"];
+// All GM money amounts are in millions, independently of team cash and cap.
+const GM_PERSONAL_OVERHEAD_RATE = 0.30;
+const GM_SKILL_TREE = {
+  FormerPlayer: [
+    { key:"player_morale_1", modifier:"morale", amount:1 },
+    { key:"player_fatigue_1", modifier:"fatigue", amount:1 },
+    { key:"player_morale_2", modifier:"morale", amount:1 },
+    { key:"player_fatigue_2", modifier:"fatigue", amount:1 },
+    { key:"player_morale_3", modifier:"morale", amount:2 }
+  ],
+  FormerScout: [
+    { key:"scout_interviews_1", modifier:"interviews", amount:2 },
+    { key:"scout_accuracy_1", modifier:"accuracy", amount:1 },
+    { key:"scout_interviews_2", modifier:"interviews", amount:2 },
+    { key:"scout_accuracy_2", modifier:"accuracy", amount:1 },
+    { key:"scout_accuracy_3", modifier:"accuracy", amount:2 }
+  ],
+  Negotiator: [
+    { key:"negotiation_1", modifier:"negotiation", amount:2 },
+    { key:"restructure_1", modifier:"restructure", amount:0.05 },
+    { key:"negotiation_2", modifier:"negotiation", amount:2 },
+    { key:"restructure_2", modifier:"restructure", amount:0.05 },
+    { key:"negotiation_3", modifier:"negotiation", amount:3 }
+  ],
+  Businessman: [
+    { key:"approval_1", modifier:"approval", amount:2 },
+    { key:"approval_2", modifier:"approval", amount:2 },
+    { key:"approval_3", modifier:"approval", amount:2 },
+    { key:"approval_4", modifier:"approval", amount:3 },
+    { key:"approval_5", modifier:"approval", amount:3 }
+  ]
+};
+const GM_CROSS_SKILL_COSTS = [1.5, 2.25, 3];
 const STAFF_REGIONS = ["Southeast","Midwest","West","Northeast"];
 const POSITION_SPECIALTIES = ["QB","RB","WR","TE","OL","DL","LB","CB","S","K","P","LS"];
 
@@ -118,6 +151,37 @@ const rand = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
 const pick = arr => arr[Math.floor(Math.random() * arr.length)];
 const round1 = n => Math.round(n * 10) / 10;
 const fmtM = n => (n < 0 ? "-$" : "$") + Math.abs(n).toFixed(1) + "M";
+function createGmProfile(details = {}) {
+  const background = Object.prototype.hasOwnProperty.call(GM_SKILL_TREE, details.background) ? details.background : "FormerPlayer";
+  return {
+    name: details.name || "Alden Vale", age: details.age || 40,
+    height: details.height || 72, weight: details.weight || 200,
+    hometown: details.hometown || "Alder Bay", generation: details.generation || 1,
+    background, formerPosition: background === "FormerPlayer" ? (details.formerPosition || "QB") : null,
+    gmXp: 0, gmLevel: 1, skillPoints: 0, personalNetWorth: 2,
+    contract: { annualSalary: 2, yearsRemaining: 3, playoffBonus: 0.5, champBonus: 1 },
+    unlockedSkills: [], legacyPerks: [], legacyStrength: {},
+    protege: null, careerStats: { wins:0, losses:0, playoffWins:0, championships:0, seasons:0 },
+    personalLedger: [], lastAccountedYear: null, jobOffer: null
+  };
+}
+
+function ensureGmCareer() {
+  if (!G.gmProfile) G.gmProfile = createGmProfile();
+  if (!Array.isArray(G.gmLineage)) G.gmLineage = [];
+  if (!G.gmOwner) G.gmOwner = { approval: 50, directive: "Win at least 9 regular-season games" };
+}
+
+function getGmModifier(key) {
+  if (!G || !G.gmProfile) return 0;
+  const gm = G.gmProfile;
+  return Object.values(GM_SKILL_TREE).flat().reduce((sum, skill) => {
+    if (skill.modifier !== key) return sum;
+    const active = gm.unlockedSkills.includes(skill.key) ? 1 : 0;
+    const inherited = gm.legacyPerks.includes(skill.key) ? ((gm.legacyStrength || {})[skill.key] || 0) : 0;
+    return sum + skill.amount * (active + inherited);
+  }, 0);
+}
 const createEmptyPlayerStats = () => PLAYER_STAT_KEYS.reduce((stats, key) => {
   stats[key] = 0;
   return stats;
@@ -254,7 +318,7 @@ function createScoutingReports(teams, prospects) {
 
 function initializeScoutingReports() {
   G.scoutingReports = createScoutingReports(G.teams, G.draftClass);
-  G.teams.forEach(team => { team.interviewsRemaining = 15; });
+  G.teams.forEach(team => { team.interviewsRemaining = 15 + (team.id === G.userTeamId ? Math.floor(getGmModifier("interviews")) : 0); });
 }
 
 function getProspectScoutingReport(teamId, prospectId) {
@@ -810,7 +874,8 @@ function initNewLeague(userTeamIdx = 31) {
     teams, schedule: generateSchedule(teams),
     lastWeekLogs: [], draftClass: genDraftClass(2026), draftPickIdx: 0,
     draftYear: null, draftPicks: [], draftHistory: [], draftTradeHistory: [], draftTradeOffers: [],
-    scoutingReports: {},
+    scoutingReports: {}, gmProfile: createGmProfile(), gmLineage: [],
+    gmOwner: { approval: 50, directive: "Win at least 9 regular-season games" },
     news: ["2026 Season Ready! Manage your 53-man active roster, 16-man practice squad, cap rollover, and stadium revenue."]
   };
   G.scoutingReports = createScoutingReports(G.teams, G.draftClass);

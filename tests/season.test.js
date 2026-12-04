@@ -99,6 +99,168 @@ async function createGame(initializeGame = true) {
   return context;
 }
 
+test("initializes and persists a default GM profile without a creation modal", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  assert.equal(run("G.gmProfile.name"), "Alden Vale");
+  assert.equal(run("G.gmProfile.generation"), 1);
+  assert.equal(run("G.gmProfile.background"), "FormerPlayer");
+  assert.equal(run("G.gmLineage.length"), 0);
+  assert.equal(run("FIRST_NAMES.includes(G.gmProfile.name.split(' ')[0]) && LAST_NAMES.includes(G.gmProfile.name.split(' ')[1])"), true);
+  assert.match(run("viewGmOffice()"), /Personal net worth/);
+  await run("saveGame()");
+  await run("loadSaveSlot(1)");
+  assert.equal(run("G.gmProfile.name"), "Alden Vale");
+  await run("delete G.gmProfile; delete G.gmLineage; saveGame()");
+  await run("loadSaveSlot(1)");
+  assert.equal(run("G.gmProfile.name"), "Alden Vale");
+  assert.equal(run("G.gmLineage.length"), 0);
+  await run("restartCurrentSave(31)");
+  assert.equal(run("G.gmProfile.name"), "Alden Vale");
+  assert.equal(run("G.gmLineage.length"), 0);
+  assert.ok(run("viewRoster().includes(G.teams[G.userTeamId].roster[0].name)"));
+  assert.match(run("viewLeague()"), /Standings/);
+  assert.match(run("viewHub()"), /2026/);
+});
+
+test("new-franchise screen accepts a custom GM profile", async () => {
+  const context = await createGame(false);
+  const run = script => vm.runInContext(script, context);
+  assert.match(run('document.getElementById("appMain").innerHTML'), /Create your GM/);
+  run(`document.getElementById('gmName').value = 'Corven Brightwell';
+    document.getElementById('gmAge').value = '44';
+    document.getElementById('gmHeight').value = '73';
+    document.getElementById('gmWeight').value = '210';
+    document.getElementById('gmHometown').value = 'Alder Bay';
+    document.getElementById('gmBackground').value = 'FormerScout';
+    document.getElementById('gmPosition').value = 'QB';`);
+  await run("startNewGameInSlot(1, 0)");
+  assert.equal(run("G.gmProfile.name"), "Corven Brightwell");
+  assert.equal(run("G.gmProfile.background"), "FormerScout");
+  assert.equal(run("G.gmProfile.formerPosition"), null);
+  await run("loadSaveSlot(1)");
+  assert.equal(run("G.gmProfile.age"), 44);
+});
+
+test("accounts GM pay and bonuses once without changing team cash or salary cap", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  run(`G.phase = "OFFSEASON";
+    G.teams[G.userTeamId].wins = 10; G.teams[G.userTeamId].losses = 7;
+    G.playoffs = { seeds:{ Federal:[], Continental:[{ teamId:G.userTeamId }] },
+      rounds:[[{ played:true, homeId:G.userTeamId, awayId:0, winnerId:G.userTeamId }]],
+      championId:G.userTeamId };
+    G.gmProfile.contract.yearsRemaining = 1;`);
+  const cash = run("G.teams[G.userTeamId].cash");
+  const cap = run("getTeamCapInfo(G.teams[G.userTeamId]).space");
+  assert.equal(run("accountGmSeason()"), true);
+  assert.equal(run("G.gmProfile.personalNetWorth"), 4.9);
+  assert.equal(run("G.gmProfile.personalLedger[0].overhead"), 0.6);
+  assert.equal(run("G.gmProfile.careerStats.playoffWins"), 1);
+  assert.equal(run("G.gmProfile.careerStats.championships"), 1);
+  assert.equal(run("G.gmProfile.jobOffer.type"), "extension");
+  assert.equal(run("accountGmSeason()"), false);
+  assert.equal(run("G.gmProfile.personalNetWorth"), 4.9);
+  assert.equal(run("G.teams[G.userTeamId].cash"), cash);
+  assert.equal(run("getTeamCapInfo(G.teams[G.userTeamId]).space"), cap);
+  assert.equal(run("acceptGmJobOffer(G.userTeamId)"), true);
+  run(`G.year++; G.playoffs = null; G.teams[G.userTeamId].wins = 0;
+    G.teams[G.userTeamId].losses = 17; G.gmOwner.approval = 25; accountGmSeason();`);
+  assert.equal(run("G.gmProfile.personalNetWorth"), 6.65);
+  assert.equal(run("G.gmProfile.personalLedger[1].bonus"), 0);
+  assert.equal(run("G.gmProfile.jobOffer.type"), "new-team");
+  assert.equal(run("G.gmProfile.jobOffer.teamIds.includes(G.userTeamId)"), false);
+  assert.throws(() => run("G.offseasonStage='FREE_AGENCY'; advanceOffseasonStage()"), /Resolve your GM job offer/);
+  assert.equal(run("acceptGmJobOffer(G.gmProfile.jobOffer.teamIds[0])"), true);
+  assert.equal(run("G.userTeamId"), 0);
+});
+
+test("enforces progressive primary and paid cross skills and stacks inherited modifiers", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  run("G.gmProfile.skillPoints = 12; G.gmProfile.personalNetWorth = 10");
+  assert.equal(run("unlockGmSkill('player_fatigue_1')"), false);
+  assert.equal(run("unlockGmSkill('player_morale_1')"), true);
+  assert.equal(run("G.gmProfile.personalNetWorth"), 10);
+  assert.equal(run("unlockGmSkill('scout_interviews_1')"), true);
+  assert.equal(run("G.gmProfile.personalNetWorth"), 8.5);
+  assert.equal(run("G.teams[G.userTeamId].interviewsRemaining"), 17);
+  assert.equal(run("unlockGmSkill('scout_accuracy_1')"), true);
+  assert.equal(run("G.gmProfile.personalNetWorth"), 6.25);
+  assert.equal(run("unlockGmSkill('scout_interviews_2')"), true);
+  assert.equal(run("G.gmProfile.personalNetWorth"), 3.25);
+  assert.equal(run("unlockGmSkill('scout_accuracy_2')"), false);
+  run(`G.gmProfile.legacyPerks = ['player_morale_1'];
+    G.gmProfile.legacyStrength = { player_morale_1:0.6 };`);
+  assert.equal(run("getGmModifier('morale')"), 1.6);
+  ["player_fatigue_1", "player_morale_2", "player_fatigue_2", "player_morale_3"].forEach(key =>
+    assert.equal(run(`unlockGmSkill(${JSON.stringify(key)})`), true));
+  assert.equal(run("G.gmProfile.personalNetWorth"), 3.25);
+  run("G.gmProfile.personalNetWorth = 0");
+  assert.equal(run("unlockGmSkill('negotiation_1')"), false);
+  assert.equal(run("G.gmProfile.personalNetWorth"), 0);
+});
+
+test("successive GM generations preserve the league and mandatory succession is idempotent", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  run(`G.phase = 'OFFSEASON'; G.gmProfile.age = 65; G.gmProfile.skillPoints = 2;
+    unlockGmSkill('player_morale_1'); unlockGmSkill('player_fatigue_1');
+    hireGmProtege({name:'Corven Brightwell',age:30,background:'FormerScout'});
+    G.gmProfile.protege.mentorshipYears = 2;
+    G.gmProfile.age = 67; G.teams[G.userTeamId].wins = 9;
+    G.champions.push({year:2025,teamId:1});
+    globalThis.savedSchedule = G.schedule; globalThis.savedHistory = G.champions;
+    accountGmSeason(); globalThis.endowment = G.gmProfile.personalNetWorth / 2;`);
+  assert.equal(run("retireGm(['player_morale_1','player_fatigue_1'])"), true);
+  assert.equal(run("G.gmProfile.generation"), 2);
+  assert.equal(run("G.gmProfile.background"), "FormerScout");
+  assert.equal(run("G.gmProfile.personalNetWorth"), run("endowment"));
+  assert.equal(run("getGmModifier('morale')"), 0.6);
+  assert.equal(run("G.gmProfile.unlockedSkills.length"), 0);
+  assert.equal(run("G.schedule === savedSchedule && G.champions === savedHistory"), true);
+  assert.equal(run("G.gmLineage[0].careerStats.seasons"), 1);
+  run(`G.year++; G.gmProfile.age = 74; accountGmSeason();`);
+  assert.equal(run("G.gmProfile.generation"), 3);
+  assert.equal(run("G.gmLineage.length"), 2);
+  assert.match(run("G.gmProfile.name"), /Successor 3/);
+  assert.equal(run("accountGmSeason()"), false);
+  assert.equal(run("G.schedule === savedSchedule && G.champions === savedHistory"), true);
+  await run("saveGame()");
+  await run("loadSaveSlot(1)");
+  assert.equal(run("G.gmProfile.generation"), 3);
+  assert.equal(run("G.gmLineage.length"), 2);
+  assert.equal(run("G.champions[0].year"), 2025);
+});
+
+test("GM modifiers affect negotiation, scouting, roster fatigue and draft XP", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  run(`G.phase = 'OFFSEASON'; G.offseasonStage = 'FREE_AGENCY';
+    G.freeAgents.push(G.teams[0].roster.shift());
+    G.teams[G.userTeamId].roster.shift();
+    globalThis.offer = {years:3,baseSalary:10,signingBonus:0,playingTimeBonus:0,milestoneBonus:0};
+    globalThis.beforeScore = evaluateFreeAgentOffer(G.freeAgents[0], G.teams[G.userTeamId], offer).score;
+    G.gmProfile.unlockedSkills = ['negotiation_1','scout_accuracy_1','player_fatigue_1',
+      'restructure_1','restructure_2','approval_1'];
+    globalThis.afterScore = evaluateFreeAgentOffer(G.freeAgents[0], G.teams[G.userTeamId], offer).score;`);
+  assert.ok(Math.abs(run("afterScore - beforeScore") - 2) < 1e-9);
+  run("interviewProspect(G.draftClass[0].id)");
+  assert.match(run("getProspectScoutingReport(G.userTeamId, G.draftClass[0].id).qualitativeNotes[0]"), /\/100/);
+  run(`G.teams[G.userTeamId].gmRosterFatigue = 0;
+    simSingleGame({homeId:G.userTeamId,awayId:0,countsForStandings:false}, false);`);
+  assert.equal(run("G.teams[G.userTeamId].gmRosterFatigue"), 0.5);
+  run(`G.teams[G.userTeamId].roster[0].contract = {yearsLeft:4,baseSalary:10,proratedBonus:0};
+    restructureContract(G.teams[G.userTeamId].roster[0].id);`);
+  assert.equal(run("G.teams[G.userTeamId].roster[0].contract.baseSalary"), 1);
+  run(`globalThis.xpBefore = G.gmProfile.gmXp;
+    recordDraftSelection(G.teams[G.userTeamId], {year:G.year+1,round:1,pick:1,overall:1,originalTeamId:G.userTeamId}, {id:'career-draft-hit',name:'Alden Arden',pos:'QB',ovr:80});
+  `);
+  assert.equal(run("G.gmProfile.gmXp - xpBefore"), 20);
+  run("G.teams[G.userTeamId].wins=10; G.teams[G.userTeamId].losses=7; accountGmSeason()");
+  assert.equal(run("G.gmOwner.approval"), 63);
+});
+
 test("supports independent save slots and imports a v2 payload from the previous storage key", async () => {
   const context = await createGame(false);
   const storage = context.testStorage;
@@ -1194,6 +1356,7 @@ test("full regular season advances through the league playoff bracket", async ()
   assert.equal(retainedPracticeSquadPlayer.squad, "PS");
   assert.equal(retainedPracticeSquadPlayer.contract.yearsLeft, 1);
   assert.ok(league().freeAgents.length > 0, "released and other expiring contracts should enter free agency");
+  vm.runInContext("if (G.gmProfile.jobOffer) acceptGmJobOffer(G.gmProfile.jobOffer.teamIds[0])", context);
   assert.equal(vm.runInContext("advanceOffseasonStage()", context), true);
   assert.equal(league().offseasonStage, "DRAFT", "draft weekend should follow free agency");
   assert.ok(league().draftPicks.length >= 224 && league().draftPicks.length <= 256);
