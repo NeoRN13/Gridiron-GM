@@ -120,6 +120,137 @@ test("supports independent save slots and migrates an existing single save", asy
   assert.equal(storage.has("gridiron_gm_save_v1"), false);
 });
 
+test("generates round-based prospects with combine-driven ratings and rare late gems", async () => {
+  const context = await createGame();
+  const data = JSON.parse(JSON.stringify(vm.runInContext(`
+    (() => {
+      const prospects = genDraftClass(2027);
+      const average = (round, key) => {
+        const group = prospects.filter(player => player.projectedRound === round);
+        return group.reduce((sum, player) => sum + player[key], 0) / group.length;
+      };
+      return {
+        count: prospects.length,
+        roundCounts: [1,2,3,4,5,6,7].map(round =>
+          prospects.filter(player => player.projectedRound === round).length),
+        undraftedCount: prospects.filter(player => !player.draftable).length,
+        firstRoundOvr: average(1, "ovr"),
+        seventhRoundOvr: average(7, "ovr"),
+        firstRoundPot: average(1, "pot"),
+        seventhRoundPot: average(7, "pot"),
+        lateGems: prospects.filter(player => player.lateRoundGem)
+          .map(player => ({ round: player.projectedRound, pot: player.pot })),
+        combineValid: prospects.every(player =>
+          player.combine.grade >= 10 && player.combine.grade <= 99 &&
+          player.combine.impactOvr === getCombineRatingImpact(player.combine.grade).impactOvr &&
+          player.combine.impactPot === getCombineRatingImpact(player.combine.grade).impactPot)
+      };
+    })()
+  `, context)));
+
+  assert.equal(data.count, 230);
+  assert.deepEqual(data.roundCounts, [32,32,32,32,32,32,32]);
+  assert.equal(data.undraftedCount, 6);
+  assert.ok(data.firstRoundOvr > data.seventhRoundOvr + 10);
+  assert.ok(data.firstRoundPot > data.seventhRoundPot + 10);
+  assert.ok(data.lateGems.every(player => player.round >= 5 && player.pot >= 88));
+  assert.equal(data.combineValid, true);
+  const gemOdds = JSON.parse(JSON.stringify(vm.runInContext(`
+    (() => {
+      const originalRandom = Math.random;
+      try {
+        Math.random = () => 0.019;
+        const gem = genDraftProspect(2027, 5, 1);
+        Math.random = () => 0.02;
+        const ordinary = genDraftProspect(2027, 5, 1);
+        return { gem: gem.lateRoundGem, ordinary: ordinary.lateRoundGem };
+      } finally {
+        Math.random = originalRandom;
+      }
+    })()
+  `, context)));
+  assert.deepEqual(gemOdds, { gem: true, ordinary: false },
+    "late-round gems should occur only below the two-percent threshold");
+  assert.deepEqual(JSON.parse(JSON.stringify(vm.runInContext("getCombineRatingImpact(100)", context))),
+    { impactOvr: 4, impactPot: 6 });
+  assert.deepEqual(JSON.parse(JSON.stringify(vm.runInContext("getCombineRatingImpact(0)", context))),
+    { impactOvr: -4, impactPot: -6 });
+  assert.deepEqual(JSON.parse(JSON.stringify(vm.runInContext(
+    "getDraftProspectRatings(70, 84, { impactOvr: 4, impactPot: 6 }, 70, 70, 0, false)", context))),
+  { ovr: 74, pot: 90 }, "combine scores should directly raise both OVR and POT");
+  assert.deepEqual(JSON.parse(JSON.stringify(vm.runInContext(
+    "getDraftProspectRatings(70, 84, { impactOvr: -4, impactPot: -6 }, 70, 70, 0, false)", context))),
+  { ovr: 66, pot: 78 }, "poor combine scores should directly lower both OVR and POT");
+});
+
+test("the seven-round draft gives every team distinct selections, including team zero", async () => {
+  const context = await createGame();
+  const result = JSON.parse(JSON.stringify(vm.runInContext(`
+    (() => {
+      const previousGame = G;
+      try {
+        const teams = Array.from({ length: 32 }, (_, id) => ({
+          id, wins: 0, losses: 0, pf: 0, pa: 0, roster: [], draftPicks: []
+        }));
+        G = {
+          year: 2026, userTeamId: 0, phase: "OFFSEASON", offseasonStage: "DRAFT",
+          teams, draftClass: genDraftClass(2027), draftPicks: [], draftHistory: [], draftPickIdx: 0
+        };
+        initializeDraftOrder();
+        while (G.draftPickIdx < G.draftPicks.length) {
+          const pick = G.draftPicks[G.draftPickIdx];
+          if (pick.teamId !== G.userTeamId) {
+            if (!simulateAIDraftPicks()) throw new Error("AI draft stalled.");
+            continue;
+          }
+          const prospect = G.draftClass.find(player =>
+            player.draftable && player.draftedBy === null);
+          if (!prospect || !makeUserDraftSelection(prospect.id)) {
+            throw new Error("User draft stalled.");
+          }
+        }
+        return {
+          pickCount: G.draftPicks.length,
+          historyCount: G.draftHistory.length,
+          uniqueProspects: new Set(G.draftHistory.map(pick => pick.playerId)).size,
+          userPicks: G.draftHistory.filter(pick => pick.teamId === G.userTeamId).length,
+          roundCounts: [1,2,3,4,5,6,7].map(round =>
+            G.draftHistory.filter(pick => pick.round === round).length),
+          remainingUndrafted: G.draftClass.filter(player => player.draftedBy === null).length
+        };
+      } finally {
+        G = previousGame;
+      }
+    })()
+  `, context)));
+
+  assert.deepEqual(result, {
+    pickCount: 224,
+    historyCount: 224,
+    uniqueProspects: 224,
+    userPicks: 7,
+    roundCounts: [32,32,32,32,32,32,32],
+    remainingUndrafted: 6
+  });
+});
+
+test("prospect interviews reveal football IQ, development, and game-speed reports", async () => {
+  const context = await createGame();
+  const prospectId = vm.runInContext("G.draftClass[0].id", context);
+  const cashBefore = vm.runInContext("G.teams[G.userTeamId].cash", context);
+  vm.runInContext("G.phase = 'OFFSEASON'; G.offseasonStage = 'FREE_AGENCY'", context);
+
+  assert.equal(vm.runInContext(`interviewProspect(${JSON.stringify(prospectId)})`, context), true);
+  assert.equal(vm.runInContext("G.teams[G.userTeamId].cash", context), cashBefore - 0.5);
+  const board = vm.runInContext("viewDraft()", context);
+  assert.match(board, /Football IQ/);
+  assert.match(board, /Development/);
+  assert.match(board, /Game speed/);
+  assert.match(board, /Combine grade/);
+  assert.equal(vm.runInContext(`interviewProspect(${JSON.stringify(prospectId)})`, context), false,
+    "an interview should only be available once per prospect");
+});
+
 test("confirms destructive save actions with an in-app modal", async () => {
   const context = await createGame(false);
   const run = script => vm.runInContext(script, context);
@@ -326,6 +457,8 @@ test("migrates completed-season player stats into career totals for existing sav
   assert.equal(migratedPlayer.lastSeasonYear, 2025);
   assert.equal(run("G.offseasonStage"), "DRAFT",
     "existing offseason saves should resume with the draft window open");
+  assert.equal(run("G.draftPicks.length"), 224,
+    "legacy offseason saves should receive a complete draft order");
 
   const legacyDecisionGame = JSON.parse(JSON.stringify(legacyGame));
   legacyDecisionGame.phase = "CONTRACT_DECISIONS";
@@ -531,9 +664,51 @@ test("full regular season advances through the NFL playoff bracket", async () =>
   assert.ok(league().freeAgents.length > 0, "released and other expiring contracts should enter free agency");
   assert.equal(vm.runInContext("advanceOffseasonStage()", context), true);
   assert.equal(league().offseasonStage, "DRAFT", "draft weekend should follow free agency");
+  assert.equal(league().draftPicks.length, 224);
+  assert.equal(league().draftPicks[league().draftPickIdx].teamId, league().userTeamId,
+    "AI selections should advance to the user's turn");
+  assert.match(vm.runInContext("viewDraft()", context), /You are on the clock/);
+  assert.equal(vm.runInContext("advanceOffseasonStage()", context), false,
+    "the user cannot end draft weekend before making all seven picks");
+  const firstUserProspect = vm.runInContext(
+    "G.draftClass.find(player => player.draftable && player.draftedBy === null).id", context);
+  assert.equal(vm.runInContext(`draftProspect(${JSON.stringify(firstUserProspect)})`, context), true);
+  const draftSummary = JSON.parse(JSON.stringify(vm.runInContext(`
+    (() => {
+      let userSelections = 0;
+      while (G.draftPickIdx < G.draftPicks.length) {
+        const pick = G.draftPicks[G.draftPickIdx];
+        if (pick.teamId !== G.userTeamId) {
+          if (!simulateAIDraftPicks()) throw new Error("AI draft stalled before a user pick.");
+          continue;
+        }
+        const prospect = G.draftClass.find(player => player.draftable && player.draftedBy === null);
+        if (!prospect || !makeUserDraftSelection(prospect.id)) throw new Error("User draft selection failed.");
+        userSelections++;
+      }
+      return {
+        userSelections,
+        totalSelections: G.draftHistory.length,
+        userHistory: G.draftHistory.filter(selection => selection.teamId === G.userTeamId).length
+      };
+    })()
+  `, context)));
+  assert.deepEqual(draftSummary, { userSelections: 6, totalSelections: 224, userHistory: 7 });
+  assert.equal(league().draftPicks.length, 224);
   assert.equal(vm.runInContext("advanceOffseasonStage()", context), true);
   assert.equal(league().offseasonStage, "FINAL_ROSTER",
     "the final roster period should follow draft weekend");
+  assert.equal(league().draftClass.length, 0, "undrafted prospects should enter the free-agent pool");
+  vm.runInContext(`
+    (() => {
+      const team = G.teams[G.userTeamId];
+      while (team.roster.filter(player => player.squad === "ACTIVE").length > 53) {
+        const lowest = team.roster.filter(player => player.squad === "ACTIVE")
+          .sort((a, b) => a.ovr - b.ovr)[0];
+        cutPlayer(lowest.id);
+      }
+    })()
+  `, context);
   vm.runInContext("startNextRegularSeason()", context);
   assert.equal(league().phase, "REGULAR");
   assert.equal(league().offseasonStage, null);

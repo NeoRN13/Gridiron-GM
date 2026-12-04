@@ -572,6 +572,100 @@ function beginContractDecisions() {
   G.draftPickIdx = 0;
 }
 
+function initializeDraftOrder() {
+  const order = G.teams.slice().sort((a, b) => {
+    const gamesA = a.wins + a.losses || 1;
+    const gamesB = b.wins + b.losses || 1;
+    const winPctDifference = a.wins / gamesA - b.wins / gamesB;
+    if (winPctDifference) return winPctDifference;
+    const pointDifferential = (a.pf - a.pa) - (b.pf - b.pa);
+    return pointDifferential || a.id - b.id;
+  });
+  G.draftYear = G.year + 1;
+  G.draftPicks = [];
+  G.draftHistory = [];
+  for (let round = 1; round <= 7; round++) {
+    order.forEach((team, index) => {
+      G.draftPicks.push({
+        year: G.draftYear,
+        round,
+        pick: index + 1,
+        overall: G.draftPicks.length + 1,
+        teamId: team.id,
+        playerId: null
+      });
+    });
+  }
+  G.teams.forEach(team => {
+    team.draftPicks = G.draftPicks.filter(pick => pick.teamId === team.id);
+  });
+  G.draftPickIdx = 0;
+  simulateAIDraftPicks();
+}
+
+function chooseAiDraftProspect(team) {
+  return G.draftClass
+    .filter(prospect => prospect.draftable && prospect.draftedBy === null)
+    .map(prospect => {
+      const positionCount = team.roster.filter(player =>
+        player.squad === "ACTIVE" && player.pos === prospect.pos).length;
+      const need = Math.max(0, (POS_TARGETS[prospect.pos] || 0) - positionCount);
+      return { prospect, score: prospect.draftGrade + Math.min(5, need) * 2.5 };
+    })
+    .sort((a, b) => b.score - a.score)[0];
+}
+
+function recordDraftSelection(team, pick, prospect) {
+  prospect.squad = "ACTIVE";
+  prospect.draftedBy = team.id;
+  prospect.draftRound = pick.round;
+  prospect.draftPick = pick.pick;
+  prospect.draftOverall = pick.overall;
+  team.roster.push(prospect);
+  pick.playerId = prospect.id;
+  G.draftHistory.push({
+    year: pick.year,
+    teamId: team.id,
+    round: pick.round,
+    pick: pick.pick,
+    overall: pick.overall,
+    playerId: prospect.id,
+    playerName: prospect.name,
+    pos: prospect.pos
+  });
+}
+
+function simulateAIDraftPicks() {
+  if (G.phase !== "OFFSEASON" || G.offseasonStage !== "DRAFT") return false;
+  while (G.draftPickIdx < G.draftPicks.length) {
+    const pick = G.draftPicks[G.draftPickIdx];
+    if (pick.teamId === G.userTeamId) break;
+    const team = G.teams[pick.teamId];
+    const choice = chooseAiDraftProspect(team);
+    if (!choice) return false;
+    const prospect = choice.prospect;
+    recordDraftSelection(team, pick, prospect);
+    G.draftPickIdx++;
+  }
+  return true;
+}
+
+function makeUserDraftSelection(playerId) {
+  if (G.phase !== "OFFSEASON" || G.offseasonStage !== "DRAFT" ||
+      G.draftPickIdx >= G.draftPicks.length) return false;
+  const pick = G.draftPicks[G.draftPickIdx];
+  if (pick.teamId !== G.userTeamId) return false;
+  const team = G.teams[G.userTeamId];
+  if (team.roster.filter(player => player.squad === "ACTIVE").length >= 90) return false;
+  const prospect = G.draftClass.find(candidate =>
+    candidate.id === playerId && candidate.draftable && candidate.draftedBy === null);
+  if (!prospect) return false;
+  recordDraftSelection(G.teams[G.userTeamId], pick, prospect);
+  G.draftPickIdx++;
+  simulateAIDraftPicks();
+  return true;
+}
+
 function advanceOffseasonStage() {
   if (G.phase === "CONTRACT_DECISIONS") {
     G.phase = "OFFSEASON";
@@ -581,8 +675,18 @@ function advanceOffseasonStage() {
     G.news.unshift(`${G.year + 1} league year begins. Unsigned expiring contracts have entered free agency.`);
   } else if (G.phase === "OFFSEASON" && G.offseasonStage === "FREE_AGENCY") {
     G.offseasonStage = "DRAFT";
+    initializeDraftOrder();
     G.news.unshift(`${G.year + 1} NFL Draft weekend begins.`);
   } else if (G.phase === "OFFSEASON" && G.offseasonStage === "DRAFT") {
+    if (!Array.isArray(G.draftPicks)) return false;
+    if (G.draftPickIdx < G.draftPicks.length) return false;
+    G.draftClass.filter(prospect => prospect.draftedBy === null).forEach(prospect => {
+      prospect.squad = "ACTIVE";
+      prospect.previousTeamId = null;
+      G.freeAgents.push(prospect);
+    });
+    G.draftClass = [];
+    signAiFreeAgents();
     G.offseasonStage = "FINAL_ROSTER";
     G.news.unshift(`${G.year + 1} offseason moves into the final roster-building period.`);
   } else {
@@ -652,7 +756,10 @@ function processSeasonRolloverAndCap() {
         p.contract.yearsLeft -= 1;
       }
       const devBonus = (t.staff.hc.rating - 75) * 0.05;
-      if (p.age <= 25 && p.ovr < p.pot) p.ovr = Math.min(p.pot, Math.round(p.ovr + rand(1, 4) + devBonus));
+      const developmentBonus = { Elite: 2, High: 1, Normal: 0, Limited: -1 }[p.developmentTrait] || 0;
+      if (p.age <= 25 && p.ovr < p.pot) {
+        p.ovr = Math.min(p.pot, Math.round(p.ovr + rand(1, 4) + devBonus + developmentBonus));
+      }
       else if (p.age >= 30) p.ovr = Math.max(45, p.ovr - rand(1, 4));
       if (p.pendingRelease) {
         delete p.pendingRelease;
@@ -771,7 +878,28 @@ function upgradeScouting() {
 
 function startNextRegularSeason() {
   if (G.phase !== "OFFSEASON" || G.offseasonStage !== "FINAL_ROSTER") return false;
+  const userTeam = G.teams[G.userTeamId];
+  const activeCount = userTeam.roster.filter(player => player.squad === "ACTIVE").length;
+  if (activeCount > 53) {
+    alert(`Active roster is ${activeCount}/53. Cut or demote players before Week 1.`);
+    return false;
+  }
   signAiFreeAgents();
+  G.teams.filter(team => team.id !== G.userTeamId).forEach(team => {
+    while (team.roster.filter(player => player.squad === "ACTIVE").length > 53) {
+      const lowestRated = team.roster
+        .map((player, index) => ({ player, index }))
+        .filter(entry => entry.player.squad === "ACTIVE")
+        .sort((a, b) => a.player.ovr - b.player.ovr)[0];
+      if (!lowestRated) break;
+      const [player] = team.roster.splice(lowestRated.index, 1);
+      team.deadCapCurrent = round1(team.deadCapCurrent +
+        player.contract.proratedBonus * player.contract.yearsLeft);
+      player.previousTeamId = team.id;
+      player.contract.yearsLeft = 0;
+      G.freeAgents.push(player);
+    }
+  });
   G.year += 1; G.week = 1; G.phase = "REGULAR";
   G.offseasonStage = null;
   G.playoffs = null;
