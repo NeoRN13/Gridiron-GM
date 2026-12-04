@@ -34,6 +34,7 @@ const TEAMS_DATA = [
 ];
 
 const POS_TARGETS = { QB:3, RB:4, WR:6, TE:3, OL:9, DL:8, LB:7, CB:6, S:4, K:1, P:1, LS:1 };
+const SCHEDULE_RULES_VERSION = 2;
 const FIRST_NAMES = ["Jalen","Marcus","Devon","Trey","Caleb","Bryce","Drake","Derrick","Aidan","Micah","Justin","Tyreek","CeeDee","Puka","Amon-Ra","Brock","Sauce","Patrick","Lamar","Josh","Bijan","Jahmyr","Maxx","Nick","Fred","Roquan","Kyle","Trent","Penei","Creed","Zack","Quenton","Myles","TJ","Chris","Dexter","Jaire","Pat","Derek","Antoine","Jessie","Budda","Evan","Tyler","Jake","Cam","Cole","Sam","Will","Jordan","DeVonta","Garrett","Malik","Rome","Marvin","Joe","Tua","Dak","Jared","Baker"];
 const LAST_NAMES = ["Carter","Williams","Smith","Johnson","Brown","Jones","Davis","Miller","Wilson","Moore","Taylor","Anderson","Thomas","Jackson","White","Harris","Martin","Thompson","Garcia","Martinez","Robinson","Clark","Rodriguez","Lewis","Lee","Walker","Hall","Allen","Young","Hernandez","King","Wright","Lopez","Hill","Scott","Green","Adams","Baker","Gonzalez","Nelson","Mitchell","Perez","Roberts","Turner","Phillips","Campbell","Parker","Evans","Edwards","Collins","Stewart","Sanchez","Morris","Rogers","Reed","Cook","Morgan","Bell","Murphy","Bailey"];
 
@@ -202,7 +203,6 @@ function generateScheduleLegacy(teams) {
 
 function generateSchedule(teams) {
   const matchups = [];
-  const pairCount = new Map();
   const keyOf = (a, b) => `${Math.min(a, b)}-${Math.max(a, b)}`;
 
   const addMatchup = (a, b) => {
@@ -216,7 +216,6 @@ function generateSchedule(teams) {
       .forEach(rival => {
         addMatchup(team.id, rival.id);
         addMatchup(team.id, rival.id);
-        pairCount.set(keyOf(team.id, rival.id), 2);
       });
   });
 
@@ -233,7 +232,6 @@ function generateSchedule(teams) {
         const key = keyOf(team.id, rival.id);
         if (matchups.filter(e => keyOf(e.a, e.b) === key).length) continue;
         addMatchup(team.id, rival.id);
-        pairCount.set(key, 1);
         added++;
       }
     });
@@ -253,7 +251,15 @@ function generateSchedule(teams) {
   const remaining = [...matchups];
   const weeks = Array.from({ length: 18 }, () => []);
   const byes = Array.from({ length: 18 }, () => []);
-  [...teams].sort(() => Math.random() - 0.5).forEach((team, index) => byes[index % 18].push(team.id));
+  const byeWeeks = Array.from({ length: 10 }, (_, index) => index + 4)
+    .sort(() => Math.random() - 0.5);
+  const teamsOnBye = [...teams].sort(() => Math.random() - 0.5);
+  let nextByeTeam = 0;
+  byeWeeks.forEach((weekIndex, index) => {
+    const byeCount = index < 6 ? 4 : 2;
+    byes[weekIndex] = teamsOnBye.slice(nextByeTeam, nextByeTeam + byeCount).map(team => team.id);
+    nextByeTeam += byeCount;
+  });
 
   for (let w = 0; w < 18 && remaining.length; w++) {
     const available = teams.map(t => t.id).filter(id => !byes[w].includes(id));
@@ -330,6 +336,7 @@ function initNewLeague(userTeamIdx = 31) {
 
   G = {
     year: 2026, week: 1, phase: "REGULAR", userTeamId: userTeamIdx,
+    scheduleRulesVersion: SCHEDULE_RULES_VERSION,
     leagueBaseCap: baseCap, leagueRevenueIndex: 1.0,
     teams, schedule: generateSchedule(teams),
     lastWeekLogs: [], draftClass: genDraftClass(2026), draftPickIdx: 0,
