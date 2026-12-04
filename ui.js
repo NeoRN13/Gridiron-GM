@@ -468,7 +468,7 @@ function switchUserTeamModal() {
 const savedRaw = localStorage.getItem("gridiron_gm_save_v1");
 if (savedRaw) {
   G = JSON.parse(savedRaw);
-  if (!G.scheduleRulesVersion) {
+  if (!G.scheduleRulesVersion || G.scheduleRulesVersion < SCHEDULE_RULES_VERSION) {
     const hasPlayedGames = G.schedule.some(week => week.some(game => game.played));
     if (!hasPlayedGames) G.schedule = generateSchedule(G.teams);
     G.scheduleRulesVersion = SCHEDULE_RULES_VERSION;

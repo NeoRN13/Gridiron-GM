@@ -34,7 +34,7 @@ const TEAMS_DATA = [
 ];
 
 const POS_TARGETS = { QB:3, RB:4, WR:6, TE:3, OL:9, DL:8, LB:7, CB:6, S:4, K:1, P:1, LS:1 };
-const SCHEDULE_RULES_VERSION = 2;
+const SCHEDULE_RULES_VERSION = 3;
 const FIRST_NAMES = ["Jalen","Marcus","Devon","Trey","Caleb","Bryce","Drake","Derrick","Aidan","Micah","Justin","Tyreek","CeeDee","Puka","Amon-Ra","Brock","Sauce","Patrick","Lamar","Josh","Bijan","Jahmyr","Maxx","Nick","Fred","Roquan","Kyle","Trent","Penei","Creed","Zack","Quenton","Myles","TJ","Chris","Dexter","Jaire","Pat","Derek","Antoine","Jessie","Budda","Evan","Tyler","Jake","Cam","Cole","Sam","Will","Jordan","DeVonta","Garrett","Malik","Rome","Marvin","Joe","Tua","Dak","Jared","Baker"];
 const LAST_NAMES = ["Carter","Williams","Smith","Johnson","Brown","Jones","Davis","Miller","Wilson","Moore","Taylor","Anderson","Thomas","Jackson","White","Harris","Martin","Thompson","Garcia","Martinez","Robinson","Clark","Rodriguez","Lewis","Lee","Walker","Hall","Allen","Young","Hernandez","King","Wright","Lopez","Hill","Scott","Green","Adams","Baker","Gonzalez","Nelson","Mitchell","Perez","Roberts","Turner","Phillips","Campbell","Parker","Evans","Edwards","Collins","Stewart","Sanchez","Morris","Rogers","Reed","Cook","Morgan","Bell","Murphy","Bailey"];
 
@@ -202,86 +202,181 @@ function generateScheduleLegacy(teams) {
 }
 
 function generateSchedule(teams) {
-  const matchups = [];
-  const keyOf = (a, b) => `${Math.min(a, b)}-${Math.max(a, b)}`;
-
-  const addMatchup = (a, b) => {
-    if (a === b) return;
-    matchups.push({ a, b });
+  const makeGame = (a, b, reverseHome = null) => {
+    const home = reverseHome ? b : a;
+    const away = reverseHome ? a : b;
+    return { homeId: home.id, awayId: away.id, played: false, homeScore: 0, awayScore: 0, logs: [] };
   };
+  const shuffle = values => [...values].sort(() => Math.random() - 0.5);
+  const divisionGroups = [];
+  const divisionGames = new Set();
+  [...new Set(teams.map(team => `${team.conf}-${team.div}`))].forEach(key => {
+    const [conf, div] = key.split("-");
+    divisionGroups.push(shuffle(teams.filter(team => team.conf === conf && team.div === div)));
+  });
+  const rounds = Array.from({ length: 17 }, () => []);
+  const divisionPairings = [
+    [[0, 1], [2, 3]],
+    [[0, 2], [1, 3]],
+    [[0, 3], [1, 2]]
+  ];
 
-  // Six division games: two against each of three rivals.
-  teams.forEach(team => {
-    teams.filter(t => t.conf === team.conf && t.div === team.div && t.id > team.id)
-      .forEach(rival => {
-        addMatchup(team.id, rival.id);
-        addMatchup(team.id, rival.id);
+  // Six division games: every rival twice, with home/away reversed.
+  for (let roundIndex = 0; roundIndex < 6; roundIndex++) {
+    divisionGroups.forEach(group => {
+      divisionPairings[roundIndex % 3].forEach(([a, b]) => {
+        const matchup = makeGame(group[a], group[b], roundIndex >= 3);
+        rounds[roundIndex].push(matchup);
+        divisionGames.add(matchup);
       });
-  });
+    });
+  }
 
-  // Seven games against other conference opponents outside the division.
+  // Seven conference games using balanced, non-division pairings.
   ["AFC", "NFC"].forEach(conf => {
-    const pool = teams.filter(t => t.conf === conf);
-    pool.forEach(team => {
-      let added = 0;
-      const candidates = pool
-        .filter(t => t.id !== team.id && t.div !== team.div)
-        .sort(() => Math.random() - 0.5);
-      for (const rival of candidates) {
-        if (added >= 7) break;
-        const key = keyOf(team.id, rival.id);
-        if (matchups.filter(e => keyOf(e.a, e.b) === key).length) continue;
-        addMatchup(team.id, rival.id);
-        added++;
-      }
-    });
+    const groups = divisionGroups.filter(group => group[0].conf === conf);
+    if (groups.length !== 4 || groups.some(group => group.length !== 4)) {
+      throw new Error(`Cannot build a 17-game schedule for ${conf}: expected four divisions of four teams.`);
+    }
+    for (let roundIndex = 0; roundIndex < 7; roundIndex++) {
+      const divisionPairs = roundIndex < 4 ? [[0, 1], [2, 3]] : [[0, 2], [1, 3]];
+      const rotation = roundIndex < 4 ? roundIndex : roundIndex - 4;
+      divisionPairs.forEach(([leftIndex, rightIndex]) => {
+        for (let teamIndex = 0; teamIndex < 4; teamIndex++) {
+          const left = groups[leftIndex][teamIndex];
+          const right = groups[rightIndex][(teamIndex + rotation) % 4];
+          rounds[6 + roundIndex].push(makeGame(left, right));
+        }
+      });
+    }
   });
 
-  // Four interconference games, paired by NFC division cycle.
-  teams.filter(t => t.conf === "AFC").forEach(team => {
-    const nfc = teams.filter(t => t.conf === "NFC");
-    const divisions = [...new Set(nfc.map(t => t.div))];
-    divisions.forEach((div, index) => {
-      const pool = nfc.filter(t => t.div === div);
-      const rival = pool[(team.id + index) % pool.length];
-      addMatchup(team.id, rival.id);
-    });
-  });
-
-  const remaining = [...matchups];
-  const weeks = Array.from({ length: 18 }, () => []);
-  const byes = Array.from({ length: 18 }, () => []);
-  const byeWeeks = Array.from({ length: 10 }, (_, index) => index + 4)
-    .sort(() => Math.random() - 0.5);
-  const teamsOnBye = [...teams].sort(() => Math.random() - 0.5);
-  let nextByeTeam = 0;
-  byeWeeks.forEach((weekIndex, index) => {
-    const byeCount = index < 6 ? 4 : 2;
-    byes[weekIndex] = teamsOnBye.slice(nextByeTeam, nextByeTeam + byeCount).map(team => team.id);
-    nextByeTeam += byeCount;
-  });
-
-  for (let w = 0; w < 18 && remaining.length; w++) {
-    const available = teams.map(t => t.id).filter(id => !byes[w].includes(id));
-    while (available.length >= 2) {
-      available.sort((a, b) =>
-        remaining.filter(e => e.a === a || e.b === a).length -
-        remaining.filter(e => e.a === b || e.b === b).length);
-      const teamId = available[0];
-      const candidates = remaining.filter(e =>
-        (e.a === teamId || e.b === teamId) &&
-        available.includes(e.a === teamId ? e.b : e.a));
-      if (!candidates.length) break;
-      const edge = candidates[Math.floor(Math.random() * candidates.length)];
-      const opponentId = edge.a === teamId ? edge.b : edge.a;
-      const homeId = Math.random() < 0.5 ? teamId : opponentId;
-      const awayId = homeId === teamId ? opponentId : teamId;
-      weeks[w].push({ homeId, awayId, played: false, homeScore: 0, awayScore: 0, logs: [] });
-      remaining.splice(remaining.indexOf(edge), 1);
-      available.splice(available.indexOf(teamId), 1);
-      available.splice(available.indexOf(opponentId), 1);
+  // Four distinct interconference opponents per team.
+  const afc = shuffle(teams.filter(team => team.conf === "AFC"));
+  const nfc = shuffle(teams.filter(team => team.conf === "NFC"));
+  for (let roundIndex = 0; roundIndex < 4; roundIndex++) {
+    for (let i = 0; i < 16; i++) {
+      rounds[13 + roundIndex].push(makeGame(afc[i], nfc[(i + roundIndex * 4) % 16]));
     }
   }
+
+  // Orient the 11 non-division games per team to finish with eight or nine home games.
+  const dummyId = Math.max(...teams.map(team => team.id)) + 1;
+  const edges = [];
+  rounds.forEach(round => round.forEach(matchup => {
+    if (!divisionGames.has(matchup)) edges.push({ a: matchup.homeId, b: matchup.awayId, matchup });
+  }));
+  teams.forEach(team => edges.push({ a: dummyId, b: team.id, matchup: null }));
+  const adjacency = new Map([...teams.map(team => team.id), dummyId].map(id => [id, []]));
+  edges.forEach((edge, index) => {
+    adjacency.get(edge.a).push(index);
+    adjacency.get(edge.b).push(index);
+  });
+  const usedEdges = new Set();
+  const stack = [{ id: dummyId, enteringEdge: null }];
+  const circuit = [];
+  while (stack.length) {
+    const current = stack[stack.length - 1];
+    const edgeIndex = adjacency.get(current.id).find(index => !usedEdges.has(index));
+    if (edgeIndex === undefined) {
+      circuit.push(stack.pop());
+      continue;
+    }
+    usedEdges.add(edgeIndex);
+    const edge = edges[edgeIndex];
+    const nextId = edge.a === current.id ? edge.b : edge.a;
+    stack.push({ id: nextId, enteringEdge: edgeIndex });
+  }
+  circuit.reverse();
+  for (let i = 1; i < circuit.length; i++) {
+    const edge = edges[circuit[i].enteringEdge];
+    if (edge.matchup) {
+      edge.matchup.homeId = circuit[i - 1].id;
+      edge.matchup.awayId = circuit[i].id;
+    }
+  }
+
+  // Move one game per team from Weeks 5–14 to Week 18 to create NFL-style byes.
+  function chooseByeGames() {
+    const byeWeeks = Array.from({ length: 10 }, (_, index) => index + 4);
+    const gamesPerWeek = shuffle([2, 2, 2, 2, 2, 2, 1, 1, 1, 1]);
+    const usedTeams = new Set();
+    const selected = [];
+    let visited = 0;
+
+    function combinations(round, count) {
+      const results = [];
+      function collect(start, chosen, chosenTeams) {
+        if (chosen.length === count) {
+          results.push([...chosen]);
+          return;
+        }
+        for (let i = start; i < round.length; i++) {
+          const matchup = round[i];
+          if (usedTeams.has(matchup.homeId) || usedTeams.has(matchup.awayId) ||
+              chosenTeams.has(matchup.homeId) || chosenTeams.has(matchup.awayId)) continue;
+          chosen.push(matchup);
+          chosenTeams.add(matchup.homeId);
+          chosenTeams.add(matchup.awayId);
+          collect(i + 1, chosen, chosenTeams);
+          chosenTeams.delete(matchup.homeId);
+          chosenTeams.delete(matchup.awayId);
+          chosen.pop();
+        }
+      }
+      collect(0, [], new Set());
+      return shuffle(results);
+    }
+
+    function assign(remainingWeeks) {
+      if (++visited > 50000) return false;
+      if (!remainingWeeks.length) return usedTeams.size === teams.length;
+
+      let chosenIndex = -1;
+      let options = null;
+      remainingWeeks.forEach((weekIndex, index) => {
+        const weekOptions = combinations(rounds[weekIndex], gamesPerWeek[byeWeeks.indexOf(weekIndex)]);
+        if (options === null || weekOptions.length < options.length) {
+          chosenIndex = index;
+          options = weekOptions;
+        }
+      });
+      if (!options || !options.length) return false;
+
+      const weekIndex = remainingWeeks[chosenIndex];
+      for (const option of options) {
+        option.forEach(matchup => {
+          usedTeams.add(matchup.homeId);
+          usedTeams.add(matchup.awayId);
+          selected.push({ weekIndex, matchup });
+        });
+        const nextWeeks = remainingWeeks.filter((_, index) => index !== chosenIndex);
+        if (assign(nextWeeks)) return true;
+        option.forEach(matchup => {
+          usedTeams.delete(matchup.homeId);
+          usedTeams.delete(matchup.awayId);
+          selected.pop();
+        });
+      }
+      return false;
+    }
+
+    return assign(byeWeeks) ? selected : null;
+  }
+
+  let byeGames = null;
+  for (let attempt = 0; attempt < 20 && !byeGames; attempt++) {
+    rounds.sort(() => Math.random() - 0.5);
+    byeGames = chooseByeGames();
+  }
+  if (!byeGames) throw new Error("Unable to place all team byes between Weeks 5 and 14.");
+
+  const weeks = [...rounds.map(round => [...round]), []];
+  byeGames.forEach(({ weekIndex, matchup }) => {
+    const round = weeks[weekIndex];
+    round.splice(round.indexOf(matchup), 1);
+    weeks[17].push(matchup);
+  });
   return weeks;
 }
 

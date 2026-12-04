@@ -89,10 +89,6 @@ function creditPossessionStats(offTeam, defTeam, isTD, isTurnover) {
     const rusher = pick(getStarters(defTeam, ["DL","LB"], 6));
     if (rusher) { const s = ensureStats(rusher); s.sacks += 1; s.tackles += 1; }
   }
-  if (!isTD && yds < 22 && Math.random() < 0.08 && qb) {
-    const db = pick(getStarters(defTeam, ["CB","S","LB"], 7));
-    if (db) { ensureStats(qb).ints += 1; ensureStats(db).defInts += 1; }
-  }
 }
 
 function simSingleGame(game, isUserGame) {
