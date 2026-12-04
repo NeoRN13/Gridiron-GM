@@ -55,7 +55,10 @@ function getPlayerMarketAav(player) {
   const positionValue = POSITION_MARKET_AAV[player.pos] || 2;
   const ageFactor = player.age <= 25 ? 1.05 : player.age <= 28 ? 1 : player.age === 29 ? 0.9 :
     player.age === 30 ? 0.8 : player.age === 31 ? 0.68 : player.age === 32 ? 0.56 : 0.45;
-  const capIndex = G && Number.isFinite(G.leagueBaseCap) ? G.leagueBaseCap / 255 : 1;
+  const capBase = G && G.pendingSeasonRollover
+    ? G.pendingSeasonRollover.nextLeagueBaseCap
+    : G && G.leagueBaseCap;
+  const capIndex = Number.isFinite(capBase) ? capBase / 255 : 1;
   return round1(Math.max(0.9, positionValue * Math.pow(1.075, player.ovr - 90) * ageFactor * capIndex));
 }
 
@@ -459,6 +462,7 @@ function initNewLeague(userTeamIdx = 31) {
     year: 2026, week: 1, phase: "REGULAR", userTeamId: userTeamIdx,
     scheduleRulesVersion: SCHEDULE_RULES_VERSION,
     playoffs: null, champions: [], freeAgents: [],
+    pendingContractDecisions: [], pendingSeasonRollover: null,
     leagueBaseCap: baseCap, leagueRevenueIndex: 1.0,
     teams, schedule: generateSchedule(teams),
     lastWeekLogs: [], draftClass: genDraftClass(2026), draftPickIdx: 0,

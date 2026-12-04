@@ -258,15 +258,57 @@ test("full regular season advances through the NFL playoff bracket", async () =>
   assert.equal(league().playoffs.rounds[3][0].neutralSite, true);
   assert.notEqual(league().teams[league().playoffs.rounds[3][0].homeId].conf,
     league().teams[league().playoffs.rounds[3][0].awayId].conf);
+  vm.runInContext("G.teams[G.userTeamId].roster[0].contract.yearsLeft = 1", context);
   vm.runInContext("simWeek()", context);
 
-  assert.equal(league().phase, "OFFSEASON");
+  assert.equal(league().phase, "CONTRACT_DECISIONS");
   assert.notEqual(league().playoffs.championId, null);
   assert.equal(league().champions[0].teamId, league().playoffs.championId);
   assert.deepEqual(Array.from(league().playoffs.rounds, round => round.length), [6, 4, 2, 1]);
   assert.ok(league().playoffs.rounds.flat().every(game => game.played));
   assert.match(vm.runInContext("viewPlayoffs()", context), /League Championship/);
-  assert.ok(league().freeAgents.length > 0, "expired contracts should enter the free-agent market");
+  assert.equal(league().freeAgents.length, 0, "free agency should wait for expiring-contract decisions");
+  const pendingIds = Array.from(league().pendingContractDecisions);
+  assert.ok(pendingIds.length > 0, "the user should be prompted about expiring players");
+  assert.match(vm.runInContext("viewFreeAgents()", context), /Expiring Contracts/);
+  const resignId = pendingIds.find(playerId =>
+    league().teams[league().userTeamId].roster.find(player => player.id === playerId).squad === "ACTIVE");
+  assert.ok(resignId, "an expiring active-roster player should be available to re-sign");
+  const askingTerms = JSON.parse(JSON.stringify(vm.runInContext(
+    `getPlayerAskingTerms(G.teams[G.userTeamId].roster.find(player => player.id === ${JSON.stringify(resignId)}))`,
+    context
+  )));
+  const resignOffer = {
+    years: Math.min(5, askingTerms.years + 1),
+    baseSalary: Math.round(askingTerms.marketAav * 1.5 * 10) / 10,
+    signingBonus: 0,
+    playingTimeBonus: 0,
+    milestoneBonus: 0
+  };
+  const resignResult = vm.runInContext(
+    `signFreeAgent(${JSON.stringify(resignId)}, ${JSON.stringify(resignOffer)})`,
+    context
+  );
+  assert.equal(resignResult.accepted, true);
+  const playerAfterOffer = league().teams[league().userTeamId].roster.find(player => player.id === resignId);
+  assert.equal(playerAfterOffer.contract.yearsLeft, 1, "the current-season contract stays intact until rollover");
+  const pendingContract = playerAfterOffer.pendingContract;
+  assert.equal(pendingContract.yearsLeft, resignOffer.years);
+  const practiceSquadId = Array.from(league().pendingContractDecisions).find(playerId =>
+    league().teams[league().userTeamId].roster.find(player => player.id === playerId).squad === "PS");
+  assert.ok(practiceSquadId, "practice-squad expirations should also require a decision");
+  assert.equal(vm.runInContext(`reSignPracticeSquadPlayer(${JSON.stringify(practiceSquadId)})`, context), true);
+  const remainingIds = Array.from(league().pendingContractDecisions);
+  remainingIds.forEach(playerId => vm.runInContext(`releaseExpiringPlayer(${JSON.stringify(playerId)})`, context));
+  assert.equal(league().phase, "OFFSEASON");
+  const resignedPlayer = league().teams[league().userTeamId].roster.find(player => player.id === resignId);
+  assert.equal(resignedPlayer.contract.yearsLeft, resignOffer.years,
+    "a re-signed contract should start at its full term in the next season");
+  assert.equal(resignedPlayer.pendingContract, undefined);
+  const retainedPracticeSquadPlayer = league().teams[league().userTeamId].roster.find(player => player.id === practiceSquadId);
+  assert.equal(retainedPracticeSquadPlayer.squad, "PS");
+  assert.equal(retainedPracticeSquadPlayer.contract.yearsLeft, 1);
+  assert.ok(league().freeAgents.length > 0, "released and other expiring contracts should enter free agency");
   vm.runInContext("startNextRegularSeason()", context);
   league().teams.filter(team => team.id !== league().userTeamId).forEach(team => {
     assert.equal(team.roster.filter(player => player.squad === "ACTIVE").length, 53,
