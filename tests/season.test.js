@@ -231,6 +231,7 @@ test("previews negotiation cap and positional value and accumulates career stats
     player.careerStats.penalties = 3;
     player.careerStats.penYds = 25;
     player.lastSeasonYear = G.year - 1;
+    G.userTeamId = 0;
     G.freeAgents = [player];
     G.phase = "OFFSEASON";
     G.leagueBaseCap = 300;
