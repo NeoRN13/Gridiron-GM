@@ -16,7 +16,7 @@ Each team may designate up to two eligible active-player cuts per league year as
 
 Active players with at least two years left can have the current year's base salary converted to an immediately paid bonus, subject to team cash and once per player per league year. The bonus is prorated over at most five remaining years, with rounding allocated across the schedule; future base salaries are unchanged.
 
-Players may have the Team Loyal or Mercenary trait. An original-team draft pick can earn Team Loyal when re-signing, unless they are a Mercenary. A re-signing offer of at least three years can include an auto-restructure clause only for a Team Loyal player rated at least 90 without the Mercenary trait. CPU teams exercise existing clauses when over the cap and when the bonus is affordable.
+Players may have the Team Loyal or Mercenary trait. An original-team draft pick can earn Team Loyal when re-signing, unless they are a Mercenary. A re-signing offer of at least three years can include an auto-restructure clause only for a Team Loyal player rated at least 90 without the Mercenary trait. CPU teams prioritize existing clauses when restructuring over-cap rosters and only do so when the bonus is affordable; other restructures are treated as mutually agreed.
 
 ## Franchise schema v2
 

@@ -1960,13 +1960,17 @@ function applyPlayerRestructure(team, player) {
 }
 
 function applyAutomaticRestructures(team) {
-  const candidates = team.roster.filter(player => player.contract.autoRestructureClause)
-    .sort((a, b) => b.contract.baseSalary - a.contract.baseSalary);
+  const candidates = team.roster.filter(player => player.squad === "ACTIVE")
+    .sort((a, b) =>
+      Number(Boolean(b.contract.autoRestructureClause)) - Number(Boolean(a.contract.autoRestructureClause)) ||
+      b.contract.baseSalary - a.contract.baseSalary);
   for (const player of candidates) {
     if (getTeamCapInfo(team).space >= 0) break;
     const result = applyPlayerRestructure(team, player);
     if (result.accepted) {
-      G.news.unshift(`${team.city} ${team.name} exercised an auto-restructure clause for ${player.pos} ${player.name}.`);
+      G.news.unshift(player.contract.autoRestructureClause
+        ? `${team.city} ${team.name} exercised an auto-restructure clause for ${player.pos} ${player.name}.`
+        : `${team.city} ${team.name} restructured ${player.pos} ${player.name}'s contract.`);
     }
   }
 }

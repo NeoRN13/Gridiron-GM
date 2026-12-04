@@ -144,26 +144,32 @@ test("a drafted player can earn loyalty on a second contract without overwriting
   assert.equal(run("players[1].traits.includes('Mercenary')"), true);
 });
 
-test("CPU exercises a saved auto-restructure clause only when needed and affordable", async () => {
+test("CPU restructures only when needed and affordable, prioritizing saved clauses", async () => {
   const context = await createGame();
   const run = script => vm.runInContext(script, context);
   run(`globalThis.team = G.teams[0]; globalThis.player = team.roster[0];
-    team.roster = [player]; team.cash = 20; team.rolloverCap = 0;
+    globalThis.other = team.roster[1];
+    team.roster = [player, other]; team.cash = 20; team.rolloverCap = 0;
     player.squad = 'ACTIVE';
-    player.contract = {yearsLeft:3,baseSalary:10,proratedBonus:1,autoRestructureClause:true};
-    G.leagueBaseCap = 8;`);
+    other.squad = 'ACTIVE';
+    player.contract = {yearsLeft:3,baseSalary:8,proratedBonus:1,autoRestructureClause:true};
+    other.contract = {yearsLeft:3,baseSalary:10,proratedBonus:1};
+    G.leagueBaseCap = 16;`);
   assert.ok(run("getTeamCapInfo(team).space") < 0);
   run("applyAutomaticRestructures(team)");
   assert.equal(run("player.restructuredThisYear"), true);
+  assert.notEqual(run("other.restructuredThisYear"), true);
   assert.ok(run("getTeamCapInfo(team).space") >= 0);
   const cash = run("team.cash");
   run("applyAutomaticRestructures(team)");
   assert.equal(run("team.cash"), cash);
-  run(`player.restructuredThisYear = false; player.contract.baseSalary = 10;
-    player.contract.autoRestructureClause = false; G.leagueBaseCap = 1;`);
+  run(`team.roster = [player]; player.restructuredThisYear = false; player.contract.baseSalary = 10;
+    player.contract.autoRestructureClause = false; team.cash = 0; G.leagueBaseCap = 1;`);
   run("applyAutomaticRestructures(team)");
   assert.equal(run("player.restructuredThisYear"), false);
-  assert.equal(run("team.cash"), cash);
+  assert.equal(run("team.cash"), 0);
+  run("team.cash = 20; applyAutomaticRestructures(team)");
+  assert.equal(run("player.restructuredThisYear"), true);
 });
 
 test("restructures pay cash, conserve proration, and are limited to once per league year", async () => {
