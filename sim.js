@@ -347,6 +347,57 @@ function getProjectedTeamCapSpace(team) {
   return round1(rollover.nextLeagueBaseCap + (rollover.rolloverCaps[team.id] || 0) - commitments);
 }
 
+function getNegotiationCapPreview(team, offer) {
+  const capBefore = G.phase === "CONTRACT_DECISIONS"
+    ? getProjectedTeamCapSpace(team)
+    : getTeamCapInfo(team).space;
+  const years = Number(offer.years);
+  const baseSalary = Number(offer.baseSalary);
+  const signingBonus = Number(offer.signingBonus);
+  if (!Number.isInteger(years) || years < 1 || years > 5 ||
+      !Number.isFinite(baseSalary) || baseSalary <= 0 ||
+      !Number.isFinite(signingBonus) || signingBonus < 0) {
+    return { capBefore, capHit: null, capAfter: null };
+  }
+  const capHit = round1(baseSalary + signingBonus / years);
+  return { capBefore, capHit, capAfter: round1(capBefore - capHit) };
+}
+
+function getPositionContractComparison(player, offerCapHit) {
+  const positionPeers = G.teams.flatMap(team => team.roster)
+    .filter(candidate => candidate.id !== player.id &&
+      candidate.squad === "ACTIVE" && candidate.pos === player.pos &&
+      candidate.contract && Number.isFinite(candidate.contract.baseSalary) &&
+      Number.isFinite(candidate.contract.proratedBonus))
+    .map(candidate => ({
+      capHit: candidate.contract.baseSalary + candidate.contract.proratedBonus,
+      ovr: candidate.ovr,
+      age: candidate.age
+    }));
+  const similarPeers = positionPeers.filter(peer =>
+    Math.abs(peer.ovr - player.ovr) <= 5 && Math.abs(peer.age - player.age) <= 4);
+  const ratingPeers = positionPeers.filter(peer => Math.abs(peer.ovr - player.ovr) <= 5);
+  const peers = similarPeers.length >= 3
+    ? similarPeers
+    : ratingPeers.length >= 3
+      ? ratingPeers
+      : positionPeers;
+  const basis = peers === similarPeers
+    ? "similar age and rating"
+    : peers === ratingPeers && ratingPeers.length >= 3
+      ? "similar rating"
+      : "all active players at this position";
+  const averageCapHit = peers.length
+    ? round1(peers.reduce((total, peer) => total + peer.capHit, 0) / peers.length)
+    : getPlayerMarketAav(player);
+  return {
+    averageCapHit,
+    count: peers.length,
+    basis: peers.length ? basis : "estimated positional market value",
+    difference: Number.isFinite(offerCapHit) ? round1(averageCapHit - offerCapHit) : null
+  };
+}
+
 function evaluateFreeAgentOffer(player, team, offer) {
   const isResigning = G.phase === "CONTRACT_DECISIONS";
   if (!isResigning && G.phase !== "OFFSEASON") {
@@ -388,21 +439,28 @@ function evaluateFreeAgentOffer(player, team, offer) {
   const positionTarget = POS_TARGETS[player.pos] || 1;
   const roleOpportunity = 1 - positionDepth / positionTarget;
   const desired = getPlayerAskingTerms(player);
+  const desiredCapHit = desired.baseSalary + desired.signingBonus / desired.years;
+  const basePayFit = offer.baseSalary / capHit - desired.baseSalary / desiredCapHit;
+  const structureScore = ((preferences.basePay - 50) / 50) * basePayFit * 18;
   const score = 50 + ((offerAav / marketAav) - 1) * 80 +
     ((preferences.winning - 50) / 50) * (winRate - 0.5) * 20 +
     ((preferences.market - 50) / 50) * (team.marketSize - 1.2) * 12 +
     ((preferences.role - 50) / 50) * roleOpportunity * 10 +
     (isResigning || player.previousTeamId === team.id ? ((preferences.loyalty - 50) / 50) * 10 : 0) -
-    Math.abs(offer.years - desired.years) * 1.5;
+    Math.abs(offer.years - desired.years) * 1.5 + structureScore;
+  const status = score >= 53 ? "IMMEDIATE" : score >= 40 ? "CONSIDER" : "UNLIKELY";
   return {
-    accepted: score >= 53,
+    accepted: status === "IMMEDIATE",
     score: round1(score),
+    status,
     capHit,
     offerAav: round1(offerAav),
     marketAav,
-    reason: score >= 53
+    reason: status === "IMMEDIATE"
       ? "The player accepted your offer."
-      : "The player declined. Improve the guaranteed value, contract length, or fit with their priorities."
+      : status === "CONSIDER"
+        ? "The player is considering the offer but needs a stronger fit before agreeing."
+        : "The player is unlikely to sign. Improve the value, contract length, or fit with their priorities."
   };
 }
 
@@ -493,6 +551,7 @@ function beginContractDecisions() {
   const revGrowth = 1 + (rand(50, 90) / 1000);
   const rolloverCaps = {};
   G.teams.forEach(team => {
+    team.roster.forEach(player => addCurrentSeasonToCareer(player, G.year));
     const earnedIncentives = team.roster.reduce((total, player) => total + getEarnedIncentives(player), 0);
     rolloverCaps[team.id] = round1(Math.max(0, getTeamCapInfo(team).space - earnedIncentives));
   });
@@ -555,6 +614,7 @@ function processSeasonRolloverAndCap() {
   G.freeAgents = G.freeAgents || [];
 
   G.teams.forEach(t => {
+    t.roster.forEach(player => addCurrentSeasonToCareer(player, G.year));
     const earnedIncentives = round1(t.roster.reduce((total, player) => total + getEarnedIncentives(player), 0));
     t.deadCapCurrent = round1(t.deadCapCurrent + earnedIncentives);
     t.cash = round1(t.cash - earnedIncentives);

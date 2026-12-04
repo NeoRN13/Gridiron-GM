@@ -39,6 +39,7 @@ const SCHEDULE_RULES_VERSION = 3;
 const MAX_SAVE_SLOTS = 5;
 const SAVE_DATABASE_NAME = "gridiron_gm_saves";
 const SAVE_OBJECT_STORE = "franchises";
+const PLAYER_STAT_KEYS = ["games","passAtt","passCmp","passYds","passTD","ints","rushAtt","rushYds","rushTD","recTargets","rec","recYds","recTD","tackles","sacks","defInts","fumLost","forcedFumbles","penalties","penYds"];
 const FIRST_NAMES = ["Jalen","Marcus","Devon","Trey","Caleb","Bryce","Drake","Derrick","Aidan","Micah","Justin","Tyreek","CeeDee","Puka","Amon-Ra","Brock","Sauce","Patrick","Lamar","Josh","Bijan","Jahmyr","Maxx","Nick","Fred","Roquan","Kyle","Trent","Penei","Creed","Zack","Quenton","Myles","TJ","Chris","Dexter","Jaire","Pat","Derek","Antoine","Jessie","Budda","Evan","Tyler","Jake","Cam","Cole","Sam","Will","Jordan","DeVonta","Garrett","Malik","Rome","Marvin","Joe","Tua","Dak","Jared","Baker"];
 const LAST_NAMES = ["Carter","Williams","Smith","Johnson","Brown","Jones","Davis","Miller","Wilson","Moore","Taylor","Anderson","Thomas","Jackson","White","Harris","Martin","Thompson","Garcia","Martinez","Robinson","Clark","Rodriguez","Lewis","Lee","Walker","Hall","Allen","Young","Hernandez","King","Wright","Lopez","Hill","Scott","Green","Adams","Baker","Gonzalez","Nelson","Mitchell","Perez","Roberts","Turner","Phillips","Campbell","Parker","Evans","Edwards","Collins","Stewart","Sanchez","Morris","Rogers","Reed","Cook","Morgan","Bell","Murphy","Bailey"];
 
@@ -50,6 +51,10 @@ const rand = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
 const pick = arr => arr[Math.floor(Math.random() * arr.length)];
 const round1 = n => Math.round(n * 10) / 10;
 const fmtM = n => (n < 0 ? "-$" : "$") + Math.abs(n).toFixed(1) + "M";
+const createEmptyPlayerStats = () => PLAYER_STAT_KEYS.reduce((stats, key) => {
+  stats[key] = 0;
+  return stats;
+}, {});
 
 function getPlayerMarketAav(player) {
   const positionValue = POSITION_MARKET_AAV[player.pos] || 2;
@@ -68,7 +73,8 @@ function getPlayerPreferences(player) {
     winning: Number.isFinite(preferences.winning) ? preferences.winning : 50,
     role: Number.isFinite(preferences.role) ? preferences.role : 50,
     market: Number.isFinite(preferences.market) ? preferences.market : 50,
-    loyalty: Number.isFinite(preferences.loyalty) ? preferences.loyalty : 50
+    loyalty: Number.isFinite(preferences.loyalty) ? preferences.loyalty : 50,
+    basePay: Number.isFinite(preferences.basePay) ? preferences.basePay : 50
   };
 }
 
@@ -95,11 +101,13 @@ function genPlayer(pos, isRookie = false, tier = "depth") {
     discipline: rand(45, 95),
     technique: rand(45, 95),
     awareness: rand(45, 95),
-    preferences: { winning: rand(0, 100), role: rand(0, 100), market: rand(0, 100), loyalty: rand(0, 100) },
+    preferences: { winning: rand(0, 100), role: rand(0, 100), market: rand(0, 100), loyalty: rand(0, 100), basePay: rand(0, 100) },
     squad: "ACTIVE",
     contract: { yearsLeft: yrs, baseSalary: baseSal, proratedBonus: bonusPerYr, originalYears: yrs },
-    stats: { games: 0, passAtt: 0, passCmp: 0, passYds: 0, passTD: 0, ints: 0, rushAtt: 0, rushYds: 0, rushTD: 0, recTargets: 0, rec: 0, recYds: 0, recTD: 0, tackles: 0, sacks: 0, defInts: 0, fumLost: 0, forcedFumbles: 0, penalties: 0, penYds: 0 }
-
+    stats: createEmptyPlayerStats(),
+    careerStats: createEmptyPlayerStats(),
+    careerStatsLastAddedYear: null,
+    lastSeasonYear: null
   };
 }
 
@@ -473,9 +481,23 @@ function initNewLeague(userTeamIdx = 31) {
 
 function ensureStats(p) {
   if (!p.stats) p.stats = {};
-  const keys = ["games","passAtt","passCmp","passYds","passTD","ints","rushAtt","rushYds","rushTD","recTargets","rec","recYds","recTD","tackles","sacks","defInts","fumLost","forcedFumbles","penalties","penYds"];
-  keys.forEach(k => { if (typeof p.stats[k] !== "number") p.stats[k] = 0; });
+  PLAYER_STAT_KEYS.forEach(key => { if (typeof p.stats[key] !== "number") p.stats[key] = 0; });
   return p.stats;
+}
+
+function ensureCareerStats(p) {
+  if (!p.careerStats) p.careerStats = {};
+  PLAYER_STAT_KEYS.forEach(key => { if (typeof p.careerStats[key] !== "number") p.careerStats[key] = 0; });
+  return p.careerStats;
+}
+
+function addCurrentSeasonToCareer(p, seasonYear) {
+  if (p.careerStatsLastAddedYear === seasonYear) return;
+  const seasonStats = ensureStats(p);
+  const careerStats = ensureCareerStats(p);
+  PLAYER_STAT_KEYS.forEach(key => { careerStats[key] += seasonStats[key]; });
+  p.careerStatsLastAddedYear = seasonYear;
+  p.lastSeasonYear = seasonYear;
 }
 
 function openSaveDatabase() {

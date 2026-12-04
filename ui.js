@@ -9,6 +9,7 @@ let leagueView = "STANDINGS";
 let scheduleTeamId = null;
 let newGameTeamId = 31;
 let newSaveSlotId = 1;
+let pendingConfirmationAction = null;
 
 
 function switchTab(tab) {
@@ -159,6 +160,18 @@ async function loadSaveSlot(slotId) {
   if (!Array.isArray(G.freeAgents)) G.freeAgents = [];
   if (!Array.isArray(G.pendingContractDecisions)) G.pendingContractDecisions = [];
   if (typeof G.playoffs === "undefined") G.playoffs = null;
+  [...G.teams.flatMap(team => team.roster), ...G.freeAgents].forEach(player => {
+    ensureStats(player);
+    if (!player.careerStats) {
+      player.careerStats = createEmptyPlayerStats();
+      if (G.phase === "OFFSEASON" || G.phase === "CONTRACT_DECISIONS") {
+        PLAYER_STAT_KEYS.forEach(key => { player.careerStats[key] = player.stats[key]; });
+        player.careerStatsLastAddedYear = G.year;
+        player.lastSeasonYear = G.year;
+      }
+    }
+    ensureCareerStats(player);
+  });
   if (!G.scheduleRulesVersion || G.scheduleRulesVersion < SCHEDULE_RULES_VERSION) {
     const hasPlayedGames = G.schedule.some(week => week.some(game => game.played));
     if (!hasPlayedGames) G.schedule = generateSchedule(G.teams);
@@ -174,7 +187,18 @@ async function deleteSaveSlot(slotId) {
   const slot = slots.find(savedSlot => savedSlot.id === slotId);
   if (!slot || !slot.game) return;
   const team = slot.game.teams[slot.game.userTeamId];
-  if (!confirm(`Delete Save Slot ${slotId} (${team.city} ${team.name})? This cannot be undone.`)) return;
+  openConfirmationModal(
+    "Delete franchise save",
+    `Delete Save Slot ${slotId} (${team.city} ${team.name})? This cannot be undone.`,
+    "Delete Save",
+    () => deleteSaveSlotConfirmed(slotId)
+  );
+}
+
+async function deleteSaveSlotConfirmed(slotId) {
+  const slots = await getSaveSlots();
+  const slot = slots.find(savedSlot => savedSlot.id === slotId);
+  if (!slot || !slot.game) return;
   await deleteSaveSlotData(slotId);
   render();
 }
@@ -187,9 +211,18 @@ async function returnToTitleScreen() {
   render();
 }
 
-async function resetCurrentSave() {
-  if (!confirm("Start this franchise over? Its current save will be replaced.")) return;
-  await initNewLeague(G.userTeamId);
+function resetCurrentSave() {
+  const teamId = G.userTeamId;
+  openConfirmationModal(
+    "Restart franchise",
+    "Start this franchise over? Its current save will be replaced.",
+    "Restart Franchise",
+    () => restartCurrentSave(teamId)
+  );
+}
+
+async function restartCurrentSave(teamId) {
+  await initNewLeague(teamId);
   currentTab = "hub";
   render();
 }
@@ -410,11 +443,134 @@ function viewContractDecisions() {
             ${player.squad === "PS"
               ? `<button class="success" onclick="reSignPracticeSquadPlayer('${player.id}')">Keep on Practice Squad</button>`
               : `<button class="success" onclick="openFreeAgentNegotiationModal('${player.id}', true)">Negotiate Re-signing</button>`}
-            <button class="danger" onclick="if(confirm('Release this player to free agency?'))releaseExpiringPlayer('${player.id}')">Release to Free Agency</button>
+            <button class="danger" onclick="confirmReleaseExpiringPlayer('${player.id}')">Release to Free Agency</button>
           </div>
         </div>`;
     }).join("")}
   `;
+}
+
+function confirmReleaseExpiringPlayer(playerId) {
+  const player = G.teams[G.userTeamId].roster.find(candidate => candidate.id === playerId);
+  if (!player || !G.pendingContractDecisions.includes(playerId)) return;
+  openConfirmationModal(
+    "Release expiring player",
+    `Release ${player.name} to free agency? This player will leave your roster.`,
+    "Release Player",
+    () => releaseExpiringPlayer(playerId)
+  );
+}
+
+function formatNegotiationStats(player, stats) {
+  const production = [];
+  if (player.pos === "QB") {
+    production.push(`${stats.passCmp}/${stats.passAtt} pass, ${stats.passYds} pass yds, ${stats.passTD} TD, ${stats.ints} INT, ${stats.fumLost} fumbles lost`);
+    if (stats.rushAtt) production.push(`${stats.rushYds} rush yds, ${stats.rushTD} TD`);
+  } else if (["RB","WR","TE"].includes(player.pos)) {
+    if (player.pos === "RB") production.push(`${stats.rushAtt} carries, ${stats.rushYds} rush yds, ${stats.rushTD} rush TD, ${stats.fumLost} fumbles lost`);
+    production.push(`${stats.rec}/${stats.recTargets} rec, ${stats.recYds} rec yds, ${stats.recTD} TD, ${stats.fumLost} fumbles lost`);
+    if (player.pos !== "RB" && stats.rushAtt) production.push(`${stats.rushYds} rush yds, ${stats.rushTD} TD`);
+  } else if (["DL","LB","CB","S"].includes(player.pos)) {
+    production.push(`${stats.tackles} tackles, ${stats.sacks} sacks, ${stats.defInts} INT, ${stats.forcedFumbles} FF, ${stats.fumLost} fumbles lost`);
+  }
+  return `${stats.games} GP${production.length ? ` • ${production.join(" • ")}` : ""} • ${stats.penalties} penalties (${stats.penYds} yds)`;
+}
+
+function updateNegotiationPreview(playerId) {
+  const player = G.phase === "CONTRACT_DECISIONS"
+    ? G.teams[G.userTeamId].roster.find(candidate => candidate.id === playerId)
+    : (G.freeAgents || []).find(candidate => candidate.id === playerId);
+  if (!player) return;
+  const preview = getNegotiationCapPreview(G.teams[G.userTeamId], {
+    years: Number(document.getElementById("negYears").value),
+    baseSalary: Number(document.getElementById("negBaseSalary").value),
+    signingBonus: Number(document.getElementById("negSigningBonus").value)
+  });
+  document.getElementById("negCapBefore").textContent = fmtM(preview.capBefore);
+  const capHitElement = document.getElementById("negCapHit");
+  const capAfterElement = document.getElementById("negCapAfter");
+  const valueElement = document.getElementById("negValueComparison");
+  if (preview.capHit === null) {
+    capHitElement.textContent = "Enter a valid offer";
+    capAfterElement.textContent = "—";
+    valueElement.textContent = "Enter a valid offer to compare value.";
+    updateNegotiationStatus({
+      reason: "Enter a valid term, base salary, and signing bonus to see the player's response."
+    });
+    return;
+  }
+  capHitElement.textContent = `${fmtM(preview.capHit)}/yr`;
+  capAfterElement.textContent = fmtM(preview.capAfter);
+  capAfterElement.style.color = preview.capAfter < 0 ? "var(--red)" : "";
+
+  const comparison = getPositionContractComparison(player, preview.capHit);
+  const sample = comparison.count
+    ? `${comparison.count} active ${player.pos}s; ${comparison.basis}`
+    : comparison.basis;
+  document.getElementById("negPeerAverage").textContent =
+    `${fmtM(comparison.averageCapHit)}/yr (${sample})`;
+  const direction = comparison.difference >= 0 ? "below" : "above";
+  const percent = comparison.averageCapHit > 0
+    ? Math.round(Math.abs(comparison.difference) / comparison.averageCapHit * 100)
+    : 0;
+  valueElement.textContent =
+    `${fmtM(Math.abs(comparison.difference))}/yr ${direction} comparable average (${percent}%)`;
+  updateNegotiationStatus(evaluateFreeAgentOffer(player, G.teams[G.userTeamId], {
+    years: Number(document.getElementById("negYears").value),
+    baseSalary: Number(document.getElementById("negBaseSalary").value),
+    signingBonus: Number(document.getElementById("negSigningBonus").value),
+    playingTimeBonus: Number(document.getElementById("negPlayingBonus").value),
+    milestoneBonus: Number(document.getElementById("negMilestoneBonus").value)
+  }));
+}
+
+function getNegotiationStatus(result) {
+  if (!Number.isFinite(result.score)) {
+    return {
+      level: "blocked",
+      label: "Offer needs adjustment",
+      explanation: result.reason || "Complete the offer to check the player's response.",
+      fit: null
+    };
+  }
+  const level = result.status || (result.score >= 53 ? "IMMEDIATE" : result.score >= 40 ? "CONSIDER" : "UNLIKELY");
+  const labels = {
+    IMMEDIATE: "Signs immediately",
+    CONSIDER: "Will consider the offer",
+    UNLIKELY: "Not likely to sign"
+  };
+  const explanations = {
+    IMMEDIATE: "Submitting this offer will finalize the contract.",
+    CONSIDER: "The offer is close; improve its value or match their priorities to secure agreement.",
+    UNLIKELY: "Increase the offer or adjust its structure to better match the player's preferences."
+  };
+  return {
+    level: level.toLowerCase(),
+    label: labels[level],
+    explanation: explanations[level],
+    fit: Math.max(0, Math.min(100, result.score))
+  };
+}
+
+function updateNegotiationStatus(result) {
+  const state = getNegotiationStatus(result);
+  const indicator = document.getElementById("negotiationIndicator");
+  const status = document.getElementById("negotiationStatus");
+  const details = document.getElementById("negotiationStatusDetails");
+  const score = document.getElementById("negotiationScore");
+  const meter = document.getElementById("negotiationMeterFill");
+  indicator.dataset.level = state.level;
+  status.textContent = state.label;
+  details.textContent = state.explanation;
+  if (state.fit === null) {
+    score.textContent = "Offer fit: —";
+    meter.style.width = "0%";
+    meter.setAttribute("aria-valuenow", "0");
+    return;
+  }
+  score.textContent = `Offer fit: ${Math.round(state.fit)}/100`;
+  meter.style.width = `${state.fit}%`;
+  meter.setAttribute("aria-valuenow", String(Math.round(state.fit)));
 }
 
 function openFreeAgentNegotiationModal(playerId, isExpiringPlayer = false) {
@@ -428,6 +584,22 @@ function openFreeAgentNegotiationModal(playerId, isExpiringPlayer = false) {
   const preferences = getPlayerPreferences(player);
   const priority = Object.keys(preferenceNames).sort((a, b) => preferences[b] - preferences[a])[0];
   const milestone = getMilestoneDescription(player);
+  const contractStructure = preferences.basePay >= 65
+    ? "Prefers higher base pay"
+    : preferences.basePay <= 35
+      ? "Prefers signing bonus"
+      : "Balanced base and bonus";
+  const currentStats = ensureStats(player);
+  const careerStats = ensureCareerStats(player);
+  const latestSeason = player.lastSeasonYear ? `${player.lastSeasonYear} season` : "Most recent season";
+  const preview = getNegotiationCapPreview(G.teams[G.userTeamId], ask);
+  const comparison = getPositionContractComparison(player, preview.capHit);
+  const sample = comparison.count
+    ? `${comparison.count} active ${player.pos}s; ${comparison.basis}`
+    : comparison.basis;
+  const valueText = comparison.difference === null
+    ? "Enter a valid offer to compare value."
+    : `${fmtM(Math.abs(comparison.difference))}/yr ${comparison.difference >= 0 ? "below" : "above"} comparable average (${comparison.averageCapHit > 0 ? Math.round(Math.abs(comparison.difference) / comparison.averageCapHit * 100) : 0}%)`;
   openModal(`
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
       <h3 style="margin:0">${player.name}</h3>
@@ -438,21 +610,42 @@ function openFreeAgentNegotiationModal(playerId, isExpiringPlayer = false) {
       <div class="row"><span>Preferred term</span><b>${ask.years} years</b></div>
       <div class="row"><span>Top priority</span><b>${preferenceNames[priority]}</b></div>
       <div class="row"><span>Milestone target</span><b>${milestone}</b></div>
+      <div class="row"><span>Contract structure</span><b>${contractStructure}</b></div>
+    </div>
+    <div id="negotiationIndicator" class="negotiation-indicator" data-level="blocked">
+      <div class="row"><b>Negotiation outlook</b><b id="negotiationStatus">Checking offer...</b></div>
+      <div class="negotiation-meter"><div id="negotiationMeterFill" class="negotiation-meter-fill" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"></div></div>
+      <div id="negotiationStatusDetails" class="sub-meta"></div>
+      <div id="negotiationScore" class="sub-meta">Offer fit: —</div>
+    </div>
+    <div class="card" style="background:var(--card-alt)">
+      <div class="card-header"><span>Season and Career Stats</span></div>
+      <div class="row"><span>${latestSeason}</span><span>${formatNegotiationStats(player, currentStats)}</span></div>
+      <div class="row"><span>Career</span><span>${formatNegotiationStats(player, careerStats)}</span></div>
     </div>
     <div class="grid-2">
-      <label>Years<input id="negYears" type="number" min="1" max="5" step="1" value="${ask.years}"></label>
-      <label>Base salary / year (M)<input id="negBaseSalary" type="number" min="0.1" step="0.1" value="${ask.baseSalary.toFixed(1)}"></label>
-      <label>Signing bonus (M)<input id="negSigningBonus" type="number" min="0" step="0.1" value="${ask.signingBonus.toFixed(1)}"></label>
-      <label>Playing-time incentive / year (M)<input id="negPlayingBonus" type="number" min="0" step="0.1" value="${ask.playingTimeBonus.toFixed(1)}"></label>
-      <label>Milestone incentive / year (M)<input id="negMilestoneBonus" type="number" min="0" step="0.1" value="${ask.milestoneBonus.toFixed(1)}"></label>
+      <label>Years<input id="negYears" type="number" min="1" max="5" step="1" value="${ask.years}" oninput="updateNegotiationPreview('${player.id}')"></label>
+      <label>Base salary / year (M)<input id="negBaseSalary" type="number" min="0.1" step="0.1" value="${ask.baseSalary.toFixed(1)}" oninput="updateNegotiationPreview('${player.id}')"></label>
+      <label>Signing bonus (M)<input id="negSigningBonus" type="number" min="0" step="0.1" value="${ask.signingBonus.toFixed(1)}" oninput="updateNegotiationPreview('${player.id}')"></label>
+      <label>Playing-time incentive / year (M)<input id="negPlayingBonus" type="number" min="0" step="0.1" value="${ask.playingTimeBonus.toFixed(1)}" oninput="updateNegotiationPreview('${player.id}')"></label>
+      <label>Milestone incentive / year (M)<input id="negMilestoneBonus" type="number" min="0" step="0.1" value="${ask.milestoneBonus.toFixed(1)}" oninput="updateNegotiationPreview('${player.id}')"></label>
     </div>
-    <p class="sub-meta">Playing-time incentive: 14 games. Milestone incentive: ${milestone}. Incentives are paid only when earned.</p>
+    <div class="card" style="background:var(--card-alt)">
+      <div class="card-header"><span>Cap and Positional Value Preview</span></div>
+      <div class="row"><span>Available cap before offer</span><b id="negCapBefore">${fmtM(preview.capBefore)}</b></div>
+      <div class="row"><span>Offer's annual cap hit</span><b id="negCapHit">${preview.capHit === null ? "Enter a valid offer" : `${fmtM(preview.capHit)}/yr`}</b></div>
+      <div class="row"><span>Available cap after offer</span><b id="negCapAfter">${preview.capAfter === null ? "—" : fmtM(preview.capAfter)}</b></div>
+      <div class="row"><span>Comparable average cap hit</span><span id="negPeerAverage">${fmtM(comparison.averageCapHit)}/yr (${sample})</span></div>
+      <div class="row"><span>A/V value vs peers</span><b id="negValueComparison">${valueText}</b></div>
+    </div>
+    <p class="sub-meta">Higher base pay with a lower signing bonus reduces bonus proration and dead-cap exposure; players differ in which structure they prefer. Playing-time incentive: 14 games. Milestone incentive: ${milestone}. Conditional incentives are excluded from cap until earned. Peer values use active players at the same position.</p>
     <div id="negotiationFeedback" class="sub-meta" style="margin:8px 0"></div>
     <div style="display:flex;flex-direction:column;gap:8px">
       <button class="success" onclick="submitFreeAgentOffer('${player.id}')">${isResigning ? "Submit Re-signing Offer" : "Submit Contract Offer"}</button>
       <button class="secondary" onclick="closeModal()">Cancel</button>
     </div>
   `);
+  updateNegotiationPreview(player.id);
 }
 
 function submitFreeAgentOffer(playerId) {
@@ -775,8 +968,31 @@ function openModal(html) {
   document.getElementById("modalContent").innerHTML = html;
   document.getElementById("modalBackdrop").classList.add("open");
 }
+
+function openConfirmationModal(title, message, confirmLabel, onConfirm) {
+  pendingConfirmationAction = onConfirm;
+  openModal(`
+    <h3>${title}</h3>
+    <p>${message}</p>
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+      <button class="secondary" onclick="resolveConfirmation(false)">Cancel</button>
+      <button class="danger" onclick="resolveConfirmation(true)">${confirmLabel}</button>
+    </div>
+  `);
+}
+
+function resolveConfirmation(confirmed) {
+  const action = pendingConfirmationAction;
+  pendingConfirmationAction = null;
+  closeModal();
+  if (confirmed && action) return action();
+}
+
 function closeModal(e) {
-  if (!e || e.target.id === "modalBackdrop") document.getElementById("modalBackdrop").classList.remove("open");
+  if (!e || e.target.id === "modalBackdrop") {
+    pendingConfirmationAction = null;
+    document.getElementById("modalBackdrop").classList.remove("open");
+  }
 }
 
 function openPlayerModal(playerId) {
