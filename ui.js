@@ -46,7 +46,7 @@ function renderHeader() {
   const offseasonLabels = {
     RESIGNING: "February — Re-signing Window",
     FREE_AGENCY: "March — Free Agency",
-    DRAFT: "April — NFL Draft",
+    DRAFT: "April — League Draft",
     FINAL_ROSTER: "Summer — Final Roster Period"
   };
   const seasonStatus = G.phase === "REGULAR" ? `Week ${G.week}` :
@@ -169,6 +169,7 @@ async function loadSaveSlot(slotId) {
   if (!slot || !slot.game) return;
   activeSaveSlotId = slotId;
   G = slot.game;
+  migrateFictionalIdentity(G);
   if (!Array.isArray(G.champions)) G.champions = [];
   if (!Array.isArray(G.freeAgents)) G.freeAgents = [];
   if (!Array.isArray(G.pendingContractDecisions)) G.pendingContractDecisions = [];
@@ -320,7 +321,7 @@ function viewHub() {
     const draftComplete = G.draftPickIdx >= G.draftPicks.length;
     nextMatchHtml = `
       <div class="card">
-        <div class="card-header"><span>April — NFL Draft</span><span class="badge">${draftComplete ? "Complete" : `Round ${currentPick.round} • Pick ${currentPick.overall}`}</span></div>
+        <div class="card-header"><span>April — League Draft</span><span class="badge">${draftComplete ? "Complete" : `Round ${currentPick.round} • Pick ${currentPick.overall}`}</span></div>
         <p style="color:var(--muted);margin-top:0">${draftComplete
           ? "All seven rounds are complete. Remaining prospects will enter the undrafted free-agent pool."
           : `Your next selection is ${currentPick.teamId === G.userTeamId ? "now" : "after the AI picks"}. ${userPicksRemaining} of your picks remain.`}</p>
@@ -1041,10 +1042,10 @@ function viewPlayoffs() {
     LEAGUE: "League Championship"
   };
   const seedByTeamId = {};
-  ["AFC", "NFC"].forEach(conf => seeds[conf].forEach(entry => {
+  ["Federal", "Continental"].forEach(conf => seeds[conf].forEach(entry => {
     seedByTeamId[entry.teamId] = entry.seed;
   }));
-  const fieldHtml = ["AFC", "NFC"].map(conf => `
+  const fieldHtml = ["Federal", "Continental"].map(conf => `
     <div class="card" style="background:var(--card-alt)">
       <div class="card-header"><span>${conf} Playoff Seeds</span><span class="badge">7 teams</span></div>
       ${seeds[conf].map(entry => {

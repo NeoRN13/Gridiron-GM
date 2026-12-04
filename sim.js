@@ -187,7 +187,7 @@ function getPlayoffSeeds(teams = G.teams, schedule = G.schedule) {
     (b.pf - a.pf) ||
     (a.id - b.id);
   const seeds = {};
-  ["AFC", "NFC"].forEach(conf => {
+  ["Federal", "Continental"].forEach(conf => {
     const conferenceTeams = teams.filter(team => team.conf === conf);
     const divisionWinners = [...new Set(conferenceTeams.map(team => team.div))].map(div =>
       conferenceTeams.filter(team => team.div === div)
@@ -216,7 +216,7 @@ function makePlayoffGame(homeId, awayId, round, neutralSite = false) {
 function beginPostseason() {
   const seeds = getPlayoffSeeds();
   const round = [];
-  ["AFC", "NFC"].forEach(conf => {
+  ["Federal", "Continental"].forEach(conf => {
     const conferenceSeeds = seeds[conf];
     round.push(
       makePlayoffGame(conferenceSeeds[1].teamId, conferenceSeeds[6].teamId, "WILD_CARD"),
@@ -233,13 +233,13 @@ function buildNextPlayoffRound() {
   const playoffs = G.playoffs;
   const winners = playoffs.rounds[playoffs.currentRound].map(game => game.winnerId);
   const seedByTeamId = {};
-  ["AFC", "NFC"].forEach(conf => playoffs.seeds[conf].forEach(entry => {
+  ["Federal", "Continental"].forEach(conf => playoffs.seeds[conf].forEach(entry => {
     seedByTeamId[entry.teamId] = entry.seed;
   }));
   const nextRound = [];
 
   if (playoffs.currentRound === 0) {
-    ["AFC", "NFC"].forEach(conf => {
+    ["Federal", "Continental"].forEach(conf => {
       const conferenceWinners = winners.filter(teamId => G.teams[teamId].conf === conf)
         .sort((a, b) => seedByTeamId[a] - seedByTeamId[b]);
       const divisionalSeeds = [1, ...conferenceWinners.map(teamId => seedByTeamId[teamId])]
@@ -252,15 +252,15 @@ function buildNextPlayoffRound() {
       );
     });
   } else if (playoffs.currentRound === 1) {
-    ["AFC", "NFC"].forEach(conf => {
+    ["Federal", "Continental"].forEach(conf => {
       const conferenceWinners = winners.filter(teamId => G.teams[teamId].conf === conf)
         .sort((a, b) => seedByTeamId[a] - seedByTeamId[b]);
       nextRound.push(makePlayoffGame(conferenceWinners[0], conferenceWinners[1], "CONFERENCE"));
     });
   } else if (playoffs.currentRound === 2) {
-    const afcChampion = winners.find(teamId => G.teams[teamId].conf === "AFC");
-    const nfcChampion = winners.find(teamId => G.teams[teamId].conf === "NFC");
-    nextRound.push(makePlayoffGame(afcChampion, nfcChampion, "LEAGUE", true));
+    const federalChampion = winners.find(teamId => G.teams[teamId].conf === "Federal");
+    const continentalChampion = winners.find(teamId => G.teams[teamId].conf === "Continental");
+    nextRound.push(makePlayoffGame(federalChampion, continentalChampion, "LEAGUE", true));
   }
 
   playoffs.currentRound++;
@@ -676,7 +676,7 @@ function advanceOffseasonStage() {
   } else if (G.phase === "OFFSEASON" && G.offseasonStage === "FREE_AGENCY") {
     G.offseasonStage = "DRAFT";
     initializeDraftOrder();
-    G.news.unshift(`${G.year + 1} NFL Draft weekend begins.`);
+    G.news.unshift(`${G.year + 1} League Draft weekend begins.`);
   } else if (G.phase === "OFFSEASON" && G.offseasonStage === "DRAFT") {
     if (!Array.isArray(G.draftPicks)) return false;
     if (G.draftPickIdx < G.draftPicks.length) return false;
