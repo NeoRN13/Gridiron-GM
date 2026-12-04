@@ -584,8 +584,8 @@ test("initializes the v2 scheme, owner, staff, player, and team-specific scoutin
   });
   assert.deepEqual(Object.keys(data.scoutingReport).sort(),
     ["combineUnlocked","interviewed","medicalUnlocked","ovrRange","potRange","qualitativeNotes","scoutProgress"].sort());
-  assert.deepEqual(data.scoutingReport.ovrRange, [40,89]);
-  assert.deepEqual(data.scoutingReport.potRange, [50,99]);
+  assert.ok(data.scoutingReport.ovrRange[0] < data.scoutingReport.ovrRange[1]);
+  assert.ok(data.scoutingReport.potRange[0] < data.scoutingReport.potRange[1]);
   assert.equal(data.scoutingReport.scoutProgress, 0);
   assert.equal(data.separateTeamReport, true);
   assert.equal(data.reportHasNoTrueRatings, true);
@@ -688,12 +688,13 @@ test("generates round-based prospects with combine-driven ratings and rare late 
     })()
   `, context)));
 
-  assert.equal(data.count, 262);
+  assert.equal(data.count, 300);
   assert.deepEqual(data.roundCounts, [32,32,32,32,32,32,64]);
-  assert.equal(data.undraftedCount, 6);
+  assert.equal(data.undraftedCount, 44);
   assert.ok(data.firstRoundOvr > data.seventhRoundOvr + 10);
   assert.ok(data.firstRoundPot > data.seventhRoundPot + 10);
-  assert.ok(data.lateGems.every(player => player.round >= 5 && player.pot >= 88));
+  assert.equal(data.lateGems.length, 3);
+  assert.ok(data.lateGems.every(player => (player.round >= 5 || player.round === null) && player.pot >= 80 && player.pot <= 88));
   assert.equal(data.combineValid, true);
   assert.equal(data.fictionalNames, true);
   assert.equal(data.stableTeamIds, true);
@@ -723,6 +724,248 @@ test("generates round-based prospects with combine-driven ratings and rare late 
   assert.deepEqual(JSON.parse(JSON.stringify(vm.runInContext(
     "getDraftProspectRatings(70, 84, { impactOvr: -4, impactPot: -6 }, 70, 70, 0, false)", context))),
   { ovr: 66, pot: 78 }, "poor combine scores should directly lower both OVR and POT");
+});
+
+test("draft tiers, regions and hidden archetypes have bounded class populations", async () => {
+  const context = await createGame();
+  const result = JSON.parse(JSON.stringify(vm.runInContext(`(() => {
+    const players = genDraftClass(2028);
+    const chips = players.filter(p => p.hiddenTraits.includes("ChipOnShoulder"));
+    const baggage = players.filter(p => p.hiddenTraits.includes("OffFieldBaggage"));
+    const warriors = players.filter(p => p.hiddenTraits.includes("WorkoutWarrior"));
+    return {
+      first: players.filter(p => p.ovr >= 75).length,
+      starters: players.filter(p => p.ovr >= 69 && p.ovr < 75).length,
+      depth: players.filter(p => p.ovr >= 63 && p.ovr < 69).length,
+      regions: players.every(p => STAFF_REGIONS.includes(p.collegeRegion)),
+      chips: chips.length,
+      chipValid: chips.every(p => (!p.projectedRound || p.projectedRound >= 5) &&
+        p.ovr >= 58 && p.ovr <= 64 && p.pot >= 80 && p.pot <= 88),
+      baggage: baggage.length,
+      baggageValid: baggage.every(p => p.projectedRound <= 2 && p.combine.grade >= 80),
+      warriors: warriors.length,
+      warriorValid: warriors.every(p => p.projectedRound <= 2 && p.combine.grade >= 95 &&
+        p.footballIQ <= 54 && p.pot <= p.ovr + 3)
+    };
+  })()`, context)));
+  assert.equal(result.first, 20);
+  assert.equal(result.starters, 45);
+  assert.ok(result.depth >= 92 && result.depth <= 98);
+  assert.equal(result.regions, true);
+  assert.equal(result.chips, 3);
+  assert.equal(result.chipValid, true);
+  assert.ok(result.baggage >= 3 && result.baggage <= 5 && result.baggageValid);
+  assert.ok(result.warriors >= 4 && result.warriors <= 6 && result.warriorValid);
+});
+
+test("scouting is team-specific, staff-driven and interviews reveal only within their cap", async () => {
+  const context = await createGame();
+  const result = JSON.parse(JSON.stringify(vm.runInContext(`(() => {
+    G.phase = "CONTRACT_DECISIONS";
+    const team = G.teams[G.userTeamId];
+    team.cash = 100;
+    const prospect = G.draftClass.find(p => p.hiddenTraits.includes("WorkoutWarrior"));
+    const report = getProspectScoutingReport(team.id, prospect.id);
+    const boardBefore = viewDraft();
+    const slow = getScoutingReportTemplate(), fast = getScoutingReportTemplate();
+    const low = { id: -1, staff: { headScout:{rating:40}, regionalScouts:[], headPhysio:{rating:40} } };
+    const high = { id: -2, staff: { headScout:{rating:99}, regionalScouts:[{
+      rating:99, assignedRegion:prospect.collegeRegion, positionSpecialty:prospect.pos
+    }], headPhysio:{rating:99} } };
+    const baseline = createScoutingReports([low, high], [prospect]);
+    const lowRange = baseline[low.id][prospect.id].ovrRange;
+    const highRange = baseline[high.id][prospect.id].ovrRange;
+    progressProspectScouting(low, prospect, slow);
+    progressProspectScouting(high, prospect, fast);
+    progressProspectScouting(low, prospect, slow);
+    progressProspectScouting(high, prospect, fast);
+    const progress = { slow:slow.scoutProgress, fast:fast.scoutProgress,
+      slowMedical:slow.medicalUnlocked, fastMedical:fast.medicalUnlocked,
+      estimate: fast.ovrRange, lowWidth:lowRange[1]-lowRange[0], highWidth:highRange[1]-highRange[0] };
+    interviewProspect(prospect.id);
+    const boardAfter = viewDraft();
+    for (const p of G.draftClass) {
+      if (team.interviewsRemaining === 0) break;
+      if (p.id !== prospect.id) interviewProspect(p.id);
+    }
+    const remaining = team.interviewsRemaining;
+    const count = Object.values(G.scoutingReports[team.id]).filter(r => r.interviewed).length;
+    const originalAlert = alert;
+    alert = () => {};
+    const next = G.draftClass.find(p => !getProspectScoutingReport(team.id, p.id).interviewed);
+    const denied = !interviewProspect(next.id);
+    G.gmProfile.background = "FormerScout";
+    G.gmProfile.skillPoints = 1;
+    const unlocked = unlockGmSkill("scout_interviews_1");
+    const bonus = team.interviewsRemaining;
+    const accepted = interviewProspect(next.id);
+    alert = originalAlert;
+    return { beforeLeak: /ChipOnShoulder|OffFieldBaggage|WorkoutWarrior/.test(boardBefore),
+      locked: boardBefore.includes("Combine: Locked"),
+      afterReveal: boardAfter.includes("WorkoutWarrior"), progress,
+      exactOvr: report.ovrRange[0] === prospect.ovr && report.ovrRange[1] === prospect.ovr,
+      exactPot: report.potRange[0] === prospect.pot && report.potRange[1] === prospect.pot,
+      combine: report.combineUnlocked, medical: report.medicalUnlocked,
+      otherTeam: getProspectScoutingReport((team.id + 1) % 32, prospect.id).interviewed,
+      remaining, count, denied, unlocked, bonus, accepted };
+  })()`, context)));
+  assert.equal(result.beforeLeak, false);
+  assert.equal(result.locked, true);
+  assert.equal(result.afterReveal, true);
+  assert.ok(result.progress.fast > result.progress.slow);
+  assert.ok(result.progress.highWidth < result.progress.lowWidth);
+  assert.equal(result.progress.fastMedical, true);
+  assert.equal(result.progress.slowMedical, false);
+  assert.equal(result.exactOvr && result.exactPot && result.combine && result.medical, true);
+  assert.equal(result.otherTeam, false);
+  assert.equal(result.remaining, 0);
+  assert.equal(result.count, 15);
+  assert.equal(result.denied && result.unlocked && result.accepted, true);
+  assert.equal(result.bonus, 2);
+});
+
+test("unfound chips age out and a discovery flushes other holdovers", async () => {
+  const context = await createGame();
+  const result = JSON.parse(JSON.stringify(vm.runInContext(`(() => {
+    const chips = G.draftClass.filter(p => p.hiddenTraits.includes("ChipOnShoulder"));
+    chips.forEach(p => { p.undraftedFreeAgent = true; p.draftYear = 2027; });
+    const ordinary = {id:"ordinary", undraftedFreeAgent:true, hiddenTraits:[], age:22};
+    G.freeAgents = [ordinary, ...chips];
+    const initialAge = chips[0].age;
+    ageUnfoundChipFreeAgents(2028);
+    const aged = chips[0].age === initialAge + 1 && G.freeAgents.length === 4;
+    discoverChipProspect(chips[0]);
+    const flushed = G.freeAgents.length === 2 && G.freeAgents.includes(ordinary) &&
+      G.freeAgents.includes(chips[0]) && chips[0].chipDiscovered;
+    chips[1].draftYear = 2027;
+    G.freeAgents.push(chips[1]);
+    ageUnfoundChipFreeAgents(2030);
+    return { aged, flushed, expired: !G.freeAgents.includes(chips[1]) };
+  })()`, context)));
+  assert.equal(result.aged && result.flushed && result.expired, true);
+});
+
+test("three unfound classes accumulate at most nine chips", async () => {
+  const context = await createGame();
+  const result = JSON.parse(JSON.stringify(vm.runInContext(`(() => {
+    G.freeAgents = [];
+    for (let year = 2027; year <= 2029; year++) {
+      ageUnfoundChipFreeAgents(year);
+      const chips = genDraftClass(year).filter(p => p.hiddenTraits.includes("ChipOnShoulder"));
+      chips.forEach(p => { p.undraftedFreeAgent = true; G.freeAgents.push(p); });
+    }
+    const accumulated = G.freeAgents.length;
+    ageUnfoundChipFreeAgents(2030);
+    return {accumulated, remaining:G.freeAgents.length,
+      oldest:G.freeAgents.some(p => p.draftYear === 2027)};
+  })()`, context)));
+  assert.deepEqual(result, {accumulated:9, remaining:6, oldest:false});
+});
+
+test("chip development improves by half while a suspension stalls baggage development", async () => {
+  const context = await createGame();
+  const result = JSON.parse(JSON.stringify(vm.runInContext(`(() => {
+    const random = Math.random;
+    Math.random = () => 0.4;
+    try {
+      const team = {staff:{hc:{rating:75}}};
+      const player = {developmentTrait:"Normal", hiddenTraits:[]};
+      const ordinary = getSeasonDevelopmentGain(player, team);
+      player.hiddenTraits = ["ChipOnShoulder"];
+      const chip = getSeasonDevelopmentGain(player, team);
+      player.hiddenTraits = ["OffFieldBaggage"];
+      player.suspensionYear = G.year;
+      return {ordinary, chip, stalled:getSeasonDevelopmentGain(player, team)};
+    } finally { Math.random = random; }
+  })()`, context)));
+  assert.deepEqual(result, {ordinary:2, chip:3, stalled:0});
+});
+
+test("a CPU draft discovery flushes holdovers and prevents the remaining class accumulating", async () => {
+  const context = await createGame();
+  const result = JSON.parse(JSON.stringify(vm.runInContext(`(() => {
+    const chips = G.draftClass.filter(p => p.hiddenTraits.includes("ChipOnShoulder"));
+    const old = genDraftClass(2026).find(p => p.hiddenTraits.includes("ChipOnShoulder"));
+    old.undraftedFreeAgent = true;
+    G.freeAgents = [old];
+    G.phase = "OFFSEASON";
+    G.offseasonStage = "DRAFT";
+    G.draftPicks = [];
+    G.draftPickIdx = 0;
+    recordDraftSelection(G.teams[(G.userTeamId + 1) % 32],
+      {year:2027, round:7, pick:1, overall:193, originalTeamId:0}, chips[0]);
+    const flushed = !G.freeAgents.includes(old);
+    const originalSign = signAiFreeAgents;
+    signAiFreeAgents = () => {};
+    try {
+      const advanced = advanceOffseasonStage();
+      return { flushed, advanced, currentChips:G.freeAgents.filter(p =>
+        p.hiddenTraits.includes("ChipOnShoulder")).length, ordinary:G.freeAgents.length > 0 };
+    } finally { signAiFreeAgents = originalSign; }
+  })()`, context)));
+  assert.deepEqual(result, {flushed:true, advanced:true, currentChips:0, ordinary:true});
+});
+
+test("baggage can suspend a player for multiple games and hurt morale", async () => {
+  const context = await createGame();
+  const result = JSON.parse(JSON.stringify(vm.runInContext(`(() => {
+    const home = G.teams[G.userTeamId], away = G.teams[(G.userTeamId + 1) % 32];
+    const player = home.roster.find(p => p.squad === "ACTIVE");
+    player.hiddenTraits = ["OffFieldBaggage"];
+    home.gmRosterMorale = 60;
+    const random = Math.random;
+    Math.random = () => 0;
+    try {
+      const game = () => ({homeId:home.id, awayId:away.id});
+      simSingleGame(game(), false);
+      const first = player.suspensionGames === 1 && player.stats.games === 0;
+      const morale = home.gmRosterMorale < 60;
+      simSingleGame(game(), false);
+      const second = player.suspensionGames === 0 && player.stats.games === 0;
+      simSingleGame(game(), false);
+      return {first, second, morale, returned:player.stats.games === 1};
+    } finally { Math.random = random; }
+  })()`, context)));
+  assert.equal(result.first && result.second && result.morale && result.returned, true);
+});
+
+test("Week 1 cleans ordinary unsigned rookies but retains masked unfound chips", async () => {
+  const context = await createGame();
+  const result = JSON.parse(JSON.stringify(vm.runInContext(`(() => {
+    const players = G.draftClass;
+    const chip = players.find(p => p.hiddenTraits.includes("ChipOnShoulder"));
+    const ordinary = players.find(p => !p.hiddenTraits.includes("ChipOnShoulder"));
+    chip.undraftedFreeAgent = ordinary.undraftedFreeAgent = true;
+    G.freeAgents = [chip, ordinary];
+    G.phase = "OFFSEASON";
+    G.offseasonStage = "FINAL_ROSTER";
+    const board = viewFreeAgents();
+    const originalSign = signAiFreeAgents;
+    signAiFreeAgents = () => {};
+    try {
+      const started = startNextRegularSeason();
+      return { started, chip: G.freeAgents.includes(chip), ordinary: G.freeAgents.includes(ordinary),
+        masked: !/ChipOnShoulder|OffFieldBaggage|WorkoutWarrior/.test(board),
+        nextClass: G.draftClass.length, reports: !!getProspectScoutingReport(G.userTeamId, G.draftClass[0].id) };
+    } finally { signAiFreeAgents = originalSign; }
+  })()`, context)));
+  assert.deepEqual(result, { started:true, chip:true, ordinary:false, masked:true, nextClass:300, reports:true });
+});
+
+test("midseason buzz persists to offseason without exposing hidden traits", async () => {
+  const context = await createGame();
+  const result = JSON.parse(JSON.stringify(vm.runInContext(`(() => {
+    for (let week = 6; week <= 14; week++) generateWeeklyScoutBuzz(week);
+    const teamId = G.userTeamId;
+    const notes = Object.values(G.scoutingReports[teamId]).flatMap(report => report.qualitativeNotes);
+    const originalClass = G.draftClass;
+    beginContractDecisions();
+    return { count:notes.length, masked:!notes.some(note => /ChipOnShoulder|OffFieldBaggage|WorkoutWarrior/.test(note)),
+      sameClass:G.draftClass === originalClass,
+      preserved:Object.values(G.scoutingReports[teamId]).some(report => report.qualitativeNotes.length) };
+  })()`, context)));
+  assert.ok(result.count > 0 && result.count <= 9);
+  assert.equal(result.masked && result.sameClass && result.preserved, true);
 });
 
 test("the seven-round draft gives every team distinct selections, including team zero", async () => {
@@ -772,7 +1015,7 @@ test("the seven-round draft gives every team distinct selections, including team
     uniqueProspects: 224,
     userPicks: 7,
     roundCounts: [32,32,32,32,32,32,32],
-    remainingUndrafted: 38
+    remainingUndrafted: 76
   });
 });
 
@@ -930,7 +1173,7 @@ test("compensatory picks fill Rounds 3–7 and a 256-pick draft preserves roster
   assert.deepEqual(result.initial.compRounds, [3,4,5,6,7]);
   assert.equal(result.picks, 256);
   assert.equal(result.uniquePlayers, 256);
-  assert.equal(result.undrafted, 6);
+  assert.equal(result.undrafted, 44);
   assert.equal(result.contractsValid, true);
   assert.equal(result.guaranteesValid, true);
   assert.equal(result.firstRoundOption, true);

@@ -984,7 +984,7 @@ function signStaffCandidate(id) {
 }
 
 function scoutProspect(id) {
-  const scoutingOpen = G.phase === "CONTRACT_DECISIONS" ||
+  const scoutingOpen = G.phase === "REGULAR" || G.phase === "CONTRACT_DECISIONS" ||
     (G.phase === "OFFSEASON" && ["FREE_AGENCY", "DRAFT"].includes(G.offseasonStage));
   if (!scoutingOpen) return;
   const t = G.teams[G.userTeamId];
@@ -993,17 +993,13 @@ function scoutProspect(id) {
   if (!p || !report || report.scoutProgress >= 100 || p.draftedBy !== null) return false;
   if (t.cash < 0.5) { alert("Need $0.5M cash to run private workout."); return; }
   t.cash = round1(t.cash - 0.5);
-  report.scoutProgress = Math.min(100, report.scoutProgress + 25);
-  const ratingRadius = Math.max(0, Math.ceil(12 * (1 - report.scoutProgress / 100)) - Math.floor(getGmModifier("accuracy")));
-  report.ovrRange = [Math.max(40, p.ovr - ratingRadius), Math.min(99, p.ovr + ratingRadius)];
-  report.potRange = [Math.max(50, p.pot - ratingRadius), Math.min(99, p.pot + ratingRadius)];
-  report.combineUnlocked = true;
+  progressProspectScouting(t, p, report);
   saveGame(); render();
   return true;
 }
 
 function interviewProspect(id) {
-  const scoutingOpen = G.phase === "CONTRACT_DECISIONS" ||
+  const scoutingOpen = G.phase === "REGULAR" || G.phase === "CONTRACT_DECISIONS" ||
     (G.phase === "OFFSEASON" && ["FREE_AGENCY", "DRAFT"].includes(G.offseasonStage));
   if (!scoutingOpen) return false;
   const team = G.teams[G.userTeamId];
@@ -1018,12 +1014,18 @@ function interviewProspect(id) {
   team.cash = round1(team.cash - 0.5);
   team.interviewsRemaining--;
   report.interviewed = true;
+  report.scoutProgress = 100;
+  report.ovrRange = [prospect.ovr, prospect.ovr];
+  report.potRange = [prospect.pot, prospect.pot];
+  report.combineUnlocked = true;
+  report.medicalUnlocked = true;
   const accuracy = getGmModifier("accuracy");
   const interviewDetail = value => accuracy >= 1 ? ` (${value}/100)` : "";
   report.qualitativeNotes = [
     `Football IQ: ${interviewRatingLabel(prospect.footballIQ)}${interviewDetail(prospect.footballIQ)}`,
     `Development: ${prospect.developmentTrait}`,
-    `Game speed: ${interviewRatingLabel(prospect.gameSpeed)}${interviewDetail(prospect.gameSpeed)}`
+    `Game speed: ${interviewRatingLabel(prospect.gameSpeed)}${interviewDetail(prospect.gameSpeed)}`,
+    `Traits: ${(prospect.hiddenTraits || []).join(", ") || "None"}`
   ];
   saveGame(); render();
   return true;
@@ -1095,7 +1097,7 @@ function viewDraft() {
       (draftRoundFilter === "UDFA" ? !prospect.draftable : prospect.projectedRound === Number(draftRoundFilter));
     return positionMatches && roundMatches;
   });
-  const scoutingOpen = G.phase === "CONTRACT_DECISIONS" ||
+  const scoutingOpen = G.phase === "REGULAR" || G.phase === "CONTRACT_DECISIONS" ||
     (G.phase === "OFFSEASON" && ["FREE_AGENCY", "DRAFT"].includes(G.offseasonStage));
   const draftOpen = G.phase === "OFFSEASON" && G.offseasonStage === "DRAFT";
   const currentPick = draftOpen ? G.draftPicks[G.draftPickIdx] : null;
@@ -1111,7 +1113,7 @@ function viewDraft() {
     <div class="card">
       <div class="card-header">
         <span>${G.year + 1} Combine & Draft</span>
-        <span class="badge">Scouting Lvl ${t.staff.scouting.level} • Interviews ${t.interviewsRemaining}/15</span>
+        <span class="badge">Scouting Lvl ${t.staff.scouting.level} • Interviews ${t.interviewsRemaining}/${15 + Math.floor(getGmModifier("interviews"))}</span>
       </div>
       ${!scoutingOpen
         ? `<p class="sub-meta">${G.phase === "OFFSEASON" ? "Draft weekend has concluded." : "Draft scouting opens during the February re-signing window."}</p>`
@@ -1163,10 +1165,12 @@ function viewDraft() {
           <div class="row">
             <div>
               <div><span class="badge">${p.pos}</span> <b>#${p.consensusRank} ${p.name}</b> <span class="sub-meta">(${p.age}y)</span></div>
-              <div class="sub-meta">${p.projectedRound ? `Projected Round ${p.projectedRound} • Grade ${p.draftGrade}` : `Undrafted prospect • Grade ${p.draftGrade}`}</div>
+              <div class="sub-meta">${p.projectedRound ? `Projected Round ${p.projectedRound} • Grade ${p.draftGrade}` : `Undrafted prospect • Grade ${p.draftGrade}`} • ${p.collegeRegion || "Unknown region"}</div>
+              <div class="sub-meta">Combine: ${report && report.combineUnlocked ? "Unlocked" : "Locked"} • Medical: ${report && report.medicalUnlocked && Number.isFinite(p.medicalGrade) ? p.medicalGrade : "Locked"}</div>
               ${report && report.combineUnlocked ? `<div class="sub-meta">Combine: ${p.combine.forty.toFixed(2)}s 40-yard • ${p.combine.bench} bench • ${p.combine.vert}" vert • ${p.combine.shuttle.toFixed(2)}s shuttle</div>
                 <div class="sub-meta">Combine grade ${p.combine.grade} • OVR ${formatImpact(p.combine.impactOvr)} • POT ${formatImpact(p.combine.impactPot)}</div>` : ""}
               <div class="sub-meta">OVR: <b>${estOvr}</b> • POT: <b>${estPot}</b></div>
+              ${report && !report.interviewed && report.qualitativeNotes.length ? `<div class="sub-meta">Scout buzz: ${report.qualitativeNotes.join(" • ")}</div>` : ""}
               ${report && report.interviewed
                 ? `<div class="sub-meta">Interview: ${report.qualitativeNotes.join(" • ")}</div>`
                 : ""}

@@ -332,7 +332,19 @@ function getScoutingReportTemplate() {
 function createScoutingReports(teams, prospects) {
   return teams.reduce((reportsByTeam, team) => {
     reportsByTeam[team.id] = prospects.reduce((teamReports, prospect) => {
-      teamReports[prospect.id] = getScoutingReportTemplate();
+      const report = getScoutingReportTemplate();
+      const staff = team.staff || {};
+      const regional = (staff.regionalScouts || []).find(scout =>
+        scout.assignedRegion === prospect.collegeRegion);
+      const quality = ((staff.headScout ? staff.headScout.rating : 50) +
+        (regional ? regional.rating : 40)) / 2 +
+        (regional && regional.positionSpecialty === prospect.pos ? 8 : 0) +
+        (G && team.id === G.userTeamId ? getGmModifier("accuracy") * 3 : 0);
+      const radius = Math.max(8, Math.ceil(19 - quality / 10));
+      const estimate = Math.round(45 + prospect.draftGrade * 0.34);
+      report.ovrRange = [Math.max(40, estimate - radius), Math.min(99, estimate + radius)];
+      report.potRange = [Math.max(40, estimate + 11 - radius), Math.min(99, estimate + 11 + radius)];
+      teamReports[prospect.id] = report;
       return teamReports;
     }, {});
     return reportsByTeam;
@@ -400,7 +412,8 @@ function genPlayer(pos, isRookie = false, tier = "depth") {
     xp: 0,
     skillPoints: 0,
     archetypeBuckets: createArchetypeBuckets(pos),
-    hiddenTraits: HIDDEN_TRAITS.filter(() => Math.random() < 0.1),
+    hiddenTraits: HIDDEN_TRAITS.filter(trait =>
+      !["ChipOnShoulder","OffFieldBaggage","WorkoutWarrior"].includes(trait) && Math.random() < 0.1),
     injury: { type: null, weeksRemaining: 0, severity: "Healthy", playingThrough: false },
     preferences: { winning: rand(0, 100), role: rand(0, 100), market: rand(0, 100), loyalty: rand(0, 100), basePay: rand(0, 100) },
     squad: "ACTIVE",
@@ -540,9 +553,53 @@ function genDraftClass(year) {
   for (let pickNumber = 33; pickNumber <= 64; pickNumber++) {
     prospects.push(genDraftProspect(year, 7, pickNumber));
   }
-  for (let pickNumber = 1; pickNumber <= 6; pickNumber++) {
+  for (let pickNumber = 1; pickNumber <= 44; pickNumber++) {
     prospects.push(genDraftProspect(year, null, pickNumber));
   }
+  const surges = STAFF_REGIONS.slice().sort(() => Math.random() - 0.5).slice(0, rand(1, 2));
+  const surgePositions = {
+    Southeast: ["WR","CB"], Midwest: ["OL","DL"],
+    West: ["QB","WR"], Northeast: ["LB","S"]
+  };
+  prospects.forEach((prospect, index) => {
+    prospect.collegeRegion = pick(STAFF_REGIONS);
+    prospect.medicalGrade = rand(50, 99);
+    const boost = surges.includes(prospect.collegeRegion) &&
+      surgePositions[prospect.collegeRegion].includes(prospect.pos) ? 2 : 0;
+    const tier = index < 20 ? [75, 80] : index < 65 ? [69, 74] :
+      index < 160 ? [63, 68] : [48, 62];
+    prospect.ovr = Math.min(tier[1], rand(tier[0], tier[1]) + boost);
+    prospect.pot = Math.max(prospect.ovr, Math.min(95, prospect.ovr + rand(4, 17) + boost));
+    prospect.lateRoundGem = false;
+  });
+  const choose = (pool, count) => pool.sort(() => Math.random() - 0.5).slice(0, count);
+  choose(prospects.slice(128), 3).forEach(prospect => {
+    prospect.hiddenTraits.push("ChipOnShoulder");
+    prospect.ovr = rand(58, 64);
+    prospect.pot = rand(80, 88);
+    prospect.lateRoundGem = true;
+  });
+  const early = prospects.slice(0, 64);
+  choose(early, rand(3, 5)).forEach(prospect => {
+    prospect.hiddenTraits.push("OffFieldBaggage");
+    prospect.combine.grade = Math.max(80, prospect.combine.grade);
+    Object.assign(prospect.combine, getCombineRatingImpact(prospect.combine.grade));
+    prospect.combine.vert = Math.max(38, prospect.combine.vert);
+    prospect.combine.shuttle = Math.min(4.15, prospect.combine.shuttle);
+  });
+  choose(early.filter(prospect => !prospect.hiddenTraits.includes("OffFieldBaggage")), rand(4, 6))
+    .forEach(prospect => {
+      prospect.hiddenTraits.push("WorkoutWarrior");
+      prospect.footballIQ = prospect.awareness = rand(40, 54);
+      prospect.pot = prospect.ovr + rand(0, 3);
+      prospect.combine.grade = 95;
+      Object.assign(prospect.combine, getCombineRatingImpact(95));
+      prospect.combine.forty = Math.max(4.2, Number((prospect.combine.forty - 0.2).toFixed(2)));
+      prospect.combine.bench = 36;
+      prospect.combine.vert = 42;
+      prospect.combine.shuttle = 4;
+      prospect.draftGrade = Math.min(99, prospect.draftGrade + 5);
+    });
   prospects.sort((a, b) => b.draftGrade - a.draftGrade);
   prospects.forEach((prospect, index) => { prospect.consensusRank = index + 1; });
   return prospects;
@@ -895,7 +952,7 @@ function initNewLeague(userTeamIdx = 31) {
     pendingContractDecisions: [], pendingSeasonRollover: null,
     leagueBaseCap: baseCap, leagueRevenueIndex: 1.0,
     teams, schedule: generateSchedule(teams),
-    lastWeekLogs: [], draftClass: genDraftClass(2026), draftPickIdx: 0,
+    lastWeekLogs: [], draftClass: genDraftClass(2027), draftPickIdx: 0,
     draftYear: null, draftPicks: [], draftHistory: [], draftTradeHistory: [], draftTradeOffers: [],
     scoutingReports: {}, gmProfile: createGmProfile({ teamId:userTeamIdx }), gmLineage: [],
     gmOwner: { approval: 50, directive: "Win at least 9 regular-season games" },
