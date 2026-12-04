@@ -367,7 +367,6 @@ test("generates realistic passing and rushing volume across a 17-game season", a
   assert.equal(result.rushYds / result.rushAtt, 4);
   assert.equal(result.targetsAreConsistent, true);
 });
-
 test("full regular season advances through the NFL playoff bracket", async () => {
   const context = await createGame();
   const league = () => vm.runInContext("G", context);
