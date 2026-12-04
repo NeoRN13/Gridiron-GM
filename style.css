@@ -50,6 +50,8 @@ select, input {
   background: var(--card-alt); color: var(--text); border: 1px solid var(--border);
   border-radius: 8px; padding: 8px; font-size: 13px; width: 100%;
 }
+.legacy-option { display: block; margin: 6px 0; }
+.legacy-choice { width: auto; margin-right: 6px; }
 .row {
   display: flex; justify-content: space-between; align-items: center;
   padding: 8px 0; border-bottom: 1px solid var(--border); gap: 8px;
@@ -88,10 +90,10 @@ select, input {
 
 .tab-bar {
   position: fixed; bottom: 0; left: 0; right: 0; background: #020617;
-  border-top: 1px solid var(--border); display: flex; justify-content: space-around; z-index: 30;
+  border-top: 1px solid var(--border); display: flex; justify-content: space-around; overflow-x: auto; z-index: 30;
 }
 .tab-btn {
-  flex: 1; min-width: 0; background: none; color: var(--muted); border-radius: 0; padding: 10px 2px;
+  flex: 1 0 56px; background: none; color: var(--muted); border-radius: 0; padding: 10px 2px;
   font-size: 10px; font-weight: 600; display: flex; flex-direction: column; align-items: center; gap: 3px;
 }
 .tab-btn.active { color: var(--accent); border-top: 2px solid var(--accent); }

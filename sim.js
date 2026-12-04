@@ -7,6 +7,129 @@ const PENALTY_TYPES = [
   { name:"Illegal Contact", yds:5, side:"DEF", pos:["CB","S"], trait:"technique" }
 ];
 
+function awardGmXp(amount) {
+  ensureGmCareer();
+  const gm = G.gmProfile;
+  gm.gmXp += amount;
+  while (gm.gmXp >= gm.gmLevel * 100) {
+    gm.gmXp -= gm.gmLevel * 100;
+    gm.gmLevel++;
+    gm.skillPoints++;
+  }
+}
+
+function unlockGmSkill(key) {
+  const gm = G.gmProfile;
+  for (const [branch, skills] of Object.entries(GM_SKILL_TREE)) {
+    const index = skills.findIndex(skill => skill.key === key);
+    if (index < 0) continue;
+    const cross = branch !== gm.background;
+    const cost = cross ? GM_CROSS_SKILL_COSTS[index] : 0;
+    if (gm.unlockedSkills.includes(key) || gm.skillPoints < 1 ||
+        (cross && index >= 3) || (index > 0 && !gm.unlockedSkills.includes(skills[index - 1].key)) ||
+        gm.personalNetWorth < cost) return false;
+    gm.skillPoints--;
+    gm.personalNetWorth = Math.round((gm.personalNetWorth - cost) * 100) / 100;
+    if (cost) gm.personalLedger.push({ year:G.year, skill:key, expense:cost });
+    gm.unlockedSkills.push(key);
+    if (skills[index].modifier === "interviews") G.teams[G.userTeamId].interviewsRemaining += skills[index].amount;
+    return true;
+  }
+  return false;
+}
+
+function hireGmProtege(details) {
+  const gm = G.gmProfile;
+  if (gm.age < 65 || gm.protege || !details || typeof details.name !== "string" ||
+      !details.name.trim() || details.name.trim().length > 60 || !Number.isInteger(details.age) ||
+      details.age < 18 || details.age >= gm.age ||
+      !Object.prototype.hasOwnProperty.call(GM_SKILL_TREE, details.background)) return false;
+  gm.protege = { name:details.name.trim(), age:details.age, background:details.background, mentorshipYears:0 };
+  return true;
+}
+
+function retireGm(selectedSkills) {
+  const gm = G.gmProfile;
+  if (gm.age < 68 || !gm.protege || G.phase !== "OFFSEASON" || gm.lastAccountedYear !== G.year ||
+      !Array.isArray(selectedSkills) || selectedSkills.length > 2 ||
+      new Set(selectedSkills).size !== selectedSkills.length ||
+      selectedSkills.some(key => !gm.unlockedSkills.includes(key))) return false;
+  const protege = gm.protege;
+  const oldInterviews = Math.floor(getGmModifier("interviews"));
+  G.gmLineage.push(JSON.parse(JSON.stringify(gm)));
+  const next = createGmProfile({ name:protege.name, age:protege.age, background:protege.background, generation:gm.generation + 1 });
+  next.personalNetWorth = Math.round(gm.personalNetWorth * 50) / 100;
+  next.lastAccountedYear = gm.lastAccountedYear;
+  next.legacyPerks = selectedSkills.slice();
+  selectedSkills.forEach(key => { next.legacyStrength[key] = Math.min(1, protege.mentorshipYears / 5); });
+  G.gmProfile = next;
+  G.teams[G.userTeamId].interviewsRemaining = Math.max(0, G.teams[G.userTeamId].interviewsRemaining +
+    Math.floor(getGmModifier("interviews")) - oldInterviews);
+  G.gmOwner.approval = 50;
+  G.news.unshift(`${next.name} begins generation ${next.generation} as general manager.`);
+  return true;
+}
+
+function acceptGmJobOffer(teamId) {
+  const gm = G.gmProfile;
+  const offer = gm.jobOffer;
+  if (!offer || !offer.teamIds.includes(teamId)) return false;
+  const changedTeam = G.userTeamId !== teamId;
+  G.userTeamId = teamId;
+  if (changedTeam) G.teams[teamId].interviewsRemaining += Math.floor(getGmModifier("interviews"));
+  gm.contract = { ...offer.contract };
+  gm.jobOffer = null;
+  G.gmOwner.approval = 50;
+  if (changedTeam && G.phase === "OFFSEASON" && G.offseasonStage === "DRAFT") {
+    G.draftTradeOffers = [];
+    if (!simulateAIDraftPicks()) throw new Error("Unable to advance the draft after changing GM jobs.");
+  }
+  return true;
+}
+
+function accountGmSeason() {
+  ensureGmCareer();
+  const gm = G.gmProfile;
+  if (gm.lastAccountedYear === G.year) return false;
+  const team = G.teams[G.userTeamId];
+  const playoffGames = G.playoffs ? G.playoffs.rounds.flat().filter(game =>
+    game.played && (game.homeId === team.id || game.awayId === team.id)) : [];
+  const playoffWins = playoffGames.filter(game => game.winnerId === team.id).length;
+  const madePlayoffs = Boolean(G.playoffs && Object.values(G.playoffs.seeds).some(entries =>
+    entries.some(entry => entry.teamId === team.id)));
+  const champion = Boolean(G.playoffs && G.playoffs.championId === team.id);
+  const salary = gm.contract.yearsRemaining > 0 ? gm.contract.annualSalary : 0;
+  const bonus = (madePlayoffs ? gm.contract.playoffBonus : 0) + (champion ? gm.contract.champBonus : 0);
+  const net = Math.round((salary * (1 - GM_PERSONAL_OVERHEAD_RATE) + bonus) * 100) / 100;
+  gm.personalNetWorth = Math.round((gm.personalNetWorth + net) * 100) / 100;
+  gm.personalLedger.push({ year:G.year, salary, overhead:Math.round(salary * GM_PERSONAL_OVERHEAD_RATE * 100) / 100, bonus, net });
+  gm.contract.yearsRemaining = Math.max(0, gm.contract.yearsRemaining - 1);
+  gm.careerStats.wins += team.wins;
+  gm.careerStats.losses += team.losses;
+  gm.careerStats.playoffWins += playoffWins;
+  gm.careerStats.championships += champion ? 1 : 0;
+  gm.careerStats.seasons++;
+  const directiveMet = team.wins >= 9;
+  awardGmXp(team.wins * 10 + (directiveMet ? 30 : 0));
+  G.gmOwner.approval = Math.max(0, Math.min(100, Math.round(G.gmOwner.approval +
+    (team.wins - team.losses) * 2 + (directiveMet ? 5 : -5) + (champion ? 15 : 0) + getGmModifier("approval"))));
+  gm.age++;
+  if (gm.protege) { gm.protege.age++; gm.protege.mentorshipYears++; }
+  gm.lastAccountedYear = G.year;
+  if (G.gmOwner.approval <= 20) {
+    gm.jobOffer = { type:"new-team", teamIds:G.teams.filter(t => t.id !== team.id).slice(0, 3).map(t => t.id),
+      contract:{ annualSalary:1.5, yearsRemaining:3, playoffBonus:0.5, champBonus:1 } };
+  } else if (gm.contract.yearsRemaining === 0) {
+    gm.jobOffer = { type:"extension", teamIds:[team.id],
+      contract:{ annualSalary:2.5, yearsRemaining:3, playoffBonus:0.5, champBonus:1 } };
+  }
+  if (gm.age >= 75) {
+    if (!gm.protege) hireGmProtege({ name:`${gm.name.slice(0, 35)} Successor ${gm.generation + 1}`, age:35, background:gm.background });
+    retireGm(gm.unlockedSkills.slice(0, 2));
+  }
+  return true;
+}
+
 function getTeamUnitRatings(team) {
   const active = team.roster.filter(p => p.squad === "ACTIVE");
   const topAvg = (positions, count) => {
@@ -15,9 +138,12 @@ function getTeamUnitRatings(team) {
   };
   const off = (topAvg(["QB"],1)*1.6 + topAvg(["RB"],1) + topAvg(["WR"],3) + topAvg(["TE"],1) + topAvg(["OL"],5)) / 5.6;
   const def = (topAvg(["DL"],4) + topAvg(["LB"],3) + topAvg(["CB"],3) + topAvg(["S"],2)) / 4;
+  const careerBoost = team.id === G.userTeamId
+    ? ((team.gmRosterMorale === undefined ? 50 : team.gmRosterMorale) - 50) / 10 -
+      (team.gmRosterFatigue || 0) / 5 : 0;
   return {
-    off: Math.round(off + (team.staff.oc.rating - 75)*0.15 + (team.staff.hc.rating - 75)*0.1),
-    def: Math.round(def + (team.staff.dc.rating - 75)*0.15 + (team.staff.hc.rating - 75)*0.1)
+    off: Math.round(off + (team.staff.oc.rating - 75)*0.15 + (team.staff.hc.rating - 75)*0.1 + careerBoost),
+    def: Math.round(def + (team.staff.dc.rating - 75)*0.15 + (team.staff.hc.rating - 75)*0.1 + careerBoost)
   };
 }
 
@@ -159,6 +285,13 @@ function simSingleGame(game, isUserGame) {
   }
 
   game.played = true; game.homeScore = hScore; game.awayScore = aScore; game.logs = logs;
+  const userTeam = [home, away].find(team => team.id === G.userTeamId);
+  if (userTeam) {
+    const won = (userTeam.id === home.id ? hScore > aScore : aScore > hScore);
+    userTeam.gmRosterMorale = Math.max(0, Math.min(100, (userTeam.gmRosterMorale === undefined ? 50 : userTeam.gmRosterMorale) +
+      (won ? 1 : -1) + getGmModifier("morale") * 0.25));
+    userTeam.gmRosterFatigue = Math.max(0, Math.min(10, (userTeam.gmRosterFatigue || 0) + 0.75 - getGmModifier("fatigue") * 0.25));
+  }
   if (game.countsForStandings !== false) {
     home.pf += hScore; home.pa += aScore;
     away.pf += aScore; away.pa += hScore;
@@ -449,7 +582,8 @@ function evaluateFreeAgentOffer(player, team, offer) {
     ((preferences.market - 50) / 50) * (team.marketSize - 1.2) * 12 +
     ((preferences.role - 50) / 50) * roleOpportunity * 10 +
     (isResigning || player.previousTeamId === team.id ? ((preferences.loyalty - 50) / 50) * 10 : 0) -
-    Math.abs(offer.years - desired.years) * 1.5 + structureScore;
+    Math.abs(offer.years - desired.years) * 1.5 + structureScore +
+    (team.id === G.userTeamId ? getGmModifier("negotiation") : 0);
   const status = score >= 53 ? "IMMEDIATE" : score >= 40 ? "CONSIDER" : "UNLIKELY";
   return {
     accepted: status === "IMMEDIATE",
@@ -854,6 +988,7 @@ function recordDraftSelection(team, pick, prospect) {
     pos: prospect.pos
   });
   G.draftTradeOffers = [];
+  if (team.id === G.userTeamId && prospect.ovr >= 75) awardGmXp(20);
 }
 
 function getDraftTradeOffers(pick) {
@@ -1050,6 +1185,10 @@ function advanceOffseasonStage() {
     signAiFreeAgents();
     G.news.unshift(`${G.year + 1} league year begins. Unsigned expiring contracts have entered free agency.`);
   } else if (G.phase === "OFFSEASON" && G.offseasonStage === "FREE_AGENCY") {
+    if (G.gmProfile.jobOffer) {
+      alert("Resolve your GM job offer in the GM Office before the draft.");
+      return false;
+    }
     G.offseasonStage = "DRAFT";
     initializeDraftOrder();
     G.news.unshift(`${G.year + 1} League Draft weekend begins.`);
@@ -1102,6 +1241,7 @@ function reSignPracticeSquadPlayer(playerId) {
 }
 
 function processSeasonRolloverAndCap() {
+  accountGmSeason();
   const pendingRollover = G.pendingSeasonRollover;
   const revGrowth = pendingRollover ? pendingRollover.revGrowth : 1 + (rand(50, 90) / 1000);
   G.leagueRevenueIndex = round1(G.leagueRevenueIndex * revGrowth);
@@ -1189,9 +1329,9 @@ function restructureContract(playerId) {
   const team = G.teams[G.userTeamId];
   const p = team.roster.find(x => x.id === playerId);
   if (!p || p.contract.yearsLeft < 2 || p.contract.baseSalary <= 1.2) return;
-  const convertible = round1(p.contract.baseSalary - 1.1);
+  const convertible = round1(p.contract.baseSalary - Math.max(0.5, 1.1 - getGmModifier("restructure")));
   const spreadYrs = Math.min(5, p.contract.yearsLeft);
-  p.contract.baseSalary = 1.1;
+  p.contract.baseSalary = round1(p.contract.baseSalary - convertible);
   p.contract.proratedBonus = round1(p.contract.proratedBonus + round1(convertible / spreadYrs));
   closeModal(); saveGame(); render();
 }
@@ -1293,6 +1433,10 @@ function upgradeScouting() {
 
 function startNextRegularSeason() {
   if (G.phase !== "OFFSEASON" || G.offseasonStage !== "FINAL_ROSTER") return false;
+  if (G.gmProfile.jobOffer) {
+    alert("Resolve your GM job offer in the GM Office before starting the season.");
+    return false;
+  }
   const userTeam = G.teams[G.userTeamId];
   const activeCount = userTeam.roster.filter(player => player.squad === "ACTIVE").length;
   if (activeCount > 53) {
@@ -1348,6 +1492,7 @@ function startNextRegularSeason() {
   G.playoffs = null;
   G.teams.forEach(t => {
     t.wins = 0; t.losses = 0; t.pf = 0; t.pa = 0;
+    t.gmRosterFatigue = 0;
     t.roster.forEach(p => { p.stats = {}; ensureStats(p); });
   });
   G.schedule = generateSchedule(G.teams);

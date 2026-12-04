@@ -91,6 +91,7 @@ function render() {
   else if (currentTab === "draft") main.innerHTML = viewDraft();
   else if (currentTab === "league") main.innerHTML = viewLeague();
   else if (currentTab === "stats") main.innerHTML = viewStats();
+  else if (currentTab === "gm") main.innerHTML = viewGmOffice();
 }
 
 function viewTitleScreen(slots) {
@@ -144,6 +145,16 @@ function viewTitleScreen(slots) {
           <select id="newSaveSlot" style="margin:5px 0 10px" onchange="newSaveSlotId=Number(this.value)">
             ${emptySlots.map(slot => `<option value="${slot.id}" ${slot.id === newSaveSlotId ? "selected" : ""}>Save Slot ${slot.id}</option>`).join("")}
           </select>
+          <h3>Create your GM</h3>
+          <label for="gmName">Name</label><input id="gmName" value="Alden Vale" maxlength="60">
+          <label for="gmAge">Age</label><input id="gmAge" type="number" min="18" max="74" value="40">
+          <label for="gmHeight">Height (inches)</label><input id="gmHeight" type="number" min="48" max="96" value="72">
+          <label for="gmWeight">Weight (lb)</label><input id="gmWeight" type="number" min="80" max="500" value="200">
+          <label for="gmHometown">Hometown</label><input id="gmHometown" value="Alder Bay" maxlength="60">
+          <label for="gmBackground">Background</label><select id="gmBackground">
+            ${Object.keys(GM_SKILL_TREE).map(branch => `<option value="${branch}">${branch}</option>`).join("")}
+          </select>
+          <label for="gmPosition">Former position (Former Player)</label><input id="gmPosition" value="QB" maxlength="20">
           <button class="success" style="width:100%" onclick="startNewGameInSlot(newSaveSlotId,newGameTeamId)">Create Franchise</button>
         ` : `<p style="color:var(--muted)">All save slots are full. Delete a save to create another franchise.</p>`}
       </section>
@@ -158,8 +169,28 @@ function viewTitleScreen(slots) {
 async function startNewGameInSlot(slotId, teamId) {
   const slot = (await getSaveSlots()).find(savedSlot => savedSlot.id === slotId);
   if (!slot || slot.game) { alert("Choose an empty save slot."); return; }
+  const field = (id, fallback) => {
+    const element = document.getElementById(id);
+    return element && element.value !== undefined ? element.value : fallback;
+  };
+  const details = {
+    name:field("gmName", "Alden Vale").trim(), age:Number(field("gmAge", 40)),
+    height:Number(field("gmHeight", 72)), weight:Number(field("gmWeight", 200)),
+    hometown:field("gmHometown", "Alder Bay").trim(), background:field("gmBackground", "FormerPlayer"),
+    formerPosition:field("gmPosition", "QB").trim()
+  };
+  if (!details.name || details.name.length > 60 || !details.hometown || details.hometown.length > 60 ||
+      !Number.isInteger(details.age) || details.age < 18 || details.age > 74 ||
+      !Number.isInteger(details.height) || details.height < 48 || details.height > 96 ||
+      !Number.isInteger(details.weight) || details.weight < 80 || details.weight > 500 ||
+      !Object.prototype.hasOwnProperty.call(GM_SKILL_TREE, details.background) ||
+      (details.background === "FormerPlayer" && (!details.formerPosition || details.formerPosition.length > 20))) {
+    alert("Enter a valid GM profile before creating the franchise."); return;
+  }
   activeSaveSlotId = slotId;
   await initNewLeague(teamId);
+  G.gmProfile = createGmProfile(details);
+  await saveGame();
   currentTab = "hub";
   render();
 }
@@ -173,6 +204,7 @@ async function loadSaveSlot(slotId) {
   }
   activeSaveSlotId = slotId;
   G = slot.game;
+  ensureGmCareer();
   if (!Array.isArray(G.champions)) G.champions = [];
   if (!Array.isArray(G.freeAgents)) G.freeAgents = [];
   if (!Array.isArray(G.pendingContractDecisions)) G.pendingContractDecisions = [];
@@ -259,6 +291,91 @@ async function restartCurrentSave(teamId) {
   await initNewLeague(teamId);
   currentTab = "hub";
   render();
+}
+
+function escapeGmText(value) {
+  return String(value).replace(/[&<>"']/g, char => ({
+    "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"
+  })[char]);
+}
+
+function formatGmMoney(amount) {
+  return `$${amount.toFixed(2)}M`;
+}
+
+function viewGmOffice() {
+  const gm = G.gmProfile;
+  const contract = gm.contract;
+  const offer = gm.jobOffer;
+  const branches = Object.entries(GM_SKILL_TREE).map(([branch, skills]) => `
+    <div class="card"><h3>${branch}${branch === gm.background ? " (Primary)" : ""}</h3>
+      ${skills.map((skill, index) => {
+        const owned = gm.unlockedSkills.includes(skill.key);
+        const cross = branch !== gm.background;
+        const locked = cross && index >= 3;
+        const cost = cross && !locked ? ` + ${formatGmMoney(GM_CROSS_SKILL_COSTS[index])}` : "";
+        return `<div class="row"><span>Tier ${index + 1}: ${skill.modifier} +${skill.amount}</span>
+          ${owned ? "<b>Unlocked</b>" : locked ? "<span>Primary only</span>" :
+            `<button class="sm" onclick="buyGmSkill('${skill.key}')">1 point${cost}</button>`}</div>`;
+      }).join("")}</div>`).join("");
+  const protege = gm.protege
+    ? `<p>${escapeGmText(gm.protege.name)}, age ${gm.protege.age}, ${escapeGmText(gm.protege.background)} • ${gm.protege.mentorshipYears} mentorship years</p>`
+    : gm.age >= 65 ? `<label for="protegeName">Name</label><input id="protegeName" maxlength="60">
+      <label for="protegeAge">Age</label><input id="protegeAge" type="number" min="18" max="${gm.age - 1}" value="35">
+      <label for="protegeBackground">Background</label><select id="protegeBackground">${Object.keys(GM_SKILL_TREE).map(branch =>
+        `<option value="${branch}">${branch}</option>`).join("")}</select>
+      <button onclick="createProtegeFromOffice()">Hire Protégé</button>` : "<p>Mentorship unlocks at age 65.</p>";
+  const succession = gm.protege && gm.age >= 68 && G.phase === "OFFSEASON"
+    ? `<p>Select up to two unlocked skills to inherit. Effect strength is mentorship years / 5, up to 100%.</p>
+      ${gm.unlockedSkills.map(key => `<label class="legacy-option"><input type="checkbox" class="legacy-choice" value="${escapeGmText(key)}"> ${escapeGmText(key)}</label>`).join("")}
+      <button onclick="retireFromOffice()">Retire and promote Protégé</button>` : "";
+  const offers = offer ? `<div class="card"><h3>${offer.type === "extension" ? "Contract extension" : "New-team offers"}</h3>
+    <p>${fmtM(offer.contract.annualSalary)} per year for ${offer.contract.yearsRemaining} years; playoff ${fmtM(offer.contract.playoffBonus)}, championship ${fmtM(offer.contract.champBonus)}.</p>
+    ${offer.teamIds.map(id => `<button onclick="chooseGmJob(${id})">${escapeGmText(G.teams[id].city)} ${escapeGmText(G.teams[id].name)}</button>`).join("")}</div>` : "";
+  const lineage = G.gmLineage.map(old => `<div class="row"><b>Generation ${old.generation}: ${escapeGmText(old.name)}</b>
+    <span>${old.careerStats.wins}-${old.careerStats.losses}, ${old.careerStats.playoffWins} playoff wins, ${old.careerStats.championships} titles, ${old.careerStats.seasons} seasons</span></div>`).join("");
+  const ledger = gm.personalLedger.slice().reverse().map(entry => entry.skill
+    ? `<div class="row"><span>${entry.year}: ${escapeGmText(entry.skill)}</span><b>-${formatGmMoney(entry.expense)}</b></div>`
+    : `<div class="row"><span>${entry.year}: salary ${formatGmMoney(entry.salary)}, overhead ${formatGmMoney(entry.overhead)}, bonuses ${formatGmMoney(entry.bonus)}</span><b>+${formatGmMoney(entry.net)}</b></div>`).join("");
+  const team = G.teams[G.userTeamId];
+  return `<div class="card"><h2>GM Office: ${escapeGmText(gm.name)}</h2>
+    <p>Generation ${gm.generation} • Age ${gm.age} • ${escapeGmText(gm.background)} • ${escapeGmText(gm.hometown)}</p>
+    <p>Height ${gm.height} in • Weight ${gm.weight} lb${gm.formerPosition ? ` • Former position ${escapeGmText(gm.formerPosition)}` : ""}</p>
+    <p>Career: ${gm.careerStats.wins}-${gm.careerStats.losses}, ${gm.careerStats.playoffWins} playoff wins, ${gm.careerStats.championships} championships, ${gm.careerStats.seasons} seasons</p>
+    <p>Personal net worth: <b>${formatGmMoney(gm.personalNetWorth)}</b> (separate from franchise cash and player cap)</p>
+    <p>Contract: ${fmtM(contract.annualSalary)}/year, ${contract.yearsRemaining} years remaining; playoff ${fmtM(contract.playoffBonus)}, championship ${fmtM(contract.champBonus)}. Salary overhead: ${GM_PERSONAL_OVERHEAD_RATE * 100}%.</p>
+    <p>Level ${gm.gmLevel} • XP ${gm.gmXp}/${gm.gmLevel * 100} • ${gm.skillPoints} skill points • Owner approval ${G.gmOwner.approval}/100</p>
+    <p>Roster morale ${Math.round(team.gmRosterMorale === undefined ? 50 : team.gmRosterMorale)}/100 • Fatigue ${(team.gmRosterFatigue || 0).toFixed(1)}/10</p>
+    <p>Owner directive: ${G.gmOwner.directive}. Earn XP from wins, draft hits (75+ OVR), and completed directives.</p>
+    <p>Legacy perks: ${gm.legacyPerks.length ? gm.legacyPerks.map(key => `${escapeGmText(key)} (${Math.round((gm.legacyStrength[key] || 0) * 100)}%)`).join(", ") : "None"}</p></div>
+    ${offers}<div class="card"><h2>Personal ledger</h2>${ledger || "<p>No transactions yet.</p>"}</div><h2>Skill Tree</h2>${branches}
+    <div class="card"><h2>Protégé &amp; Succession</h2>${protege}${succession}
+      <p>Retirement is available after the season from age 68; succession is automatic at age 75.</p></div>
+    <div class="card"><h2>Dynasty Lineage</h2>${lineage || "<p>No retired GMs yet.</p>"}</div>`;
+}
+
+function buyGmSkill(key) {
+  if (!unlockGmSkill(key)) { alert("Unlock previous tiers and ensure you have enough points and personal funds."); return; }
+  saveGame(); render();
+}
+
+function createProtegeFromOffice() {
+  const details = { name:document.getElementById("protegeName").value,
+    age:Number(document.getElementById("protegeAge").value),
+    background:document.getElementById("protegeBackground").value };
+  if (!hireGmProtege(details)) { alert("Enter a valid protégé name, age, and background."); return; }
+  saveGame(); render();
+}
+
+function retireFromOffice() {
+  const choices = Array.from(document.querySelectorAll(".legacy-choice:checked")).map(input => input.value);
+  if (!retireGm(choices)) { alert("Choose at most two unlocked skills and retire during the offseason."); return; }
+  saveGame(); render();
+}
+
+function chooseGmJob(teamId) {
+  if (!acceptGmJobOffer(teamId)) { alert("This GM offer is no longer available."); return; }
+  saveGame(); render();
 }
 
 function viewHub() {
@@ -363,7 +480,7 @@ function viewHub() {
     </div>
     <div class="card">
       <div class="card-header"><span>League Wire</span></div>
-      ${G.news.slice(0,4).map(n => `<div class="row" style="font-size:12px">${n}</div>`).join("")}
+      ${G.news.slice(0,4).map(n => `<div class="row" style="font-size:12px">${escapeGmText(n)}</div>`).join("")}
     </div>
   `;
 }
@@ -789,7 +906,7 @@ function scoutProspect(id) {
   if (t.cash < 0.5) { alert("Need $0.5M cash to run private workout."); return; }
   t.cash = round1(t.cash - 0.5);
   report.scoutProgress = Math.min(100, report.scoutProgress + 25);
-  const ratingRadius = Math.ceil(12 * (1 - report.scoutProgress / 100));
+  const ratingRadius = Math.max(0, Math.ceil(12 * (1 - report.scoutProgress / 100)) - Math.floor(getGmModifier("accuracy")));
   report.ovrRange = [Math.max(40, p.ovr - ratingRadius), Math.min(99, p.ovr + ratingRadius)];
   report.potRange = [Math.max(50, p.pot - ratingRadius), Math.min(99, p.pot + ratingRadius)];
   report.combineUnlocked = true;
@@ -806,17 +923,19 @@ function interviewProspect(id) {
   const report = prospect && getProspectScoutingReport(G.userTeamId, id);
   if (!prospect || !report || report.interviewed || prospect.draftedBy !== null) return false;
   if (team.interviewsRemaining <= 0) {
-    alert("Your scouting staff has used all 15 prospect interviews.");
+    alert("Your scouting staff has used all prospect interviews.");
     return false;
   }
   if (team.cash < 0.5) { alert("Need $0.5M cash to conduct a prospect interview."); return false; }
   team.cash = round1(team.cash - 0.5);
   team.interviewsRemaining--;
   report.interviewed = true;
+  const accuracy = getGmModifier("accuracy");
+  const interviewDetail = value => accuracy >= 1 ? ` (${value}/100)` : "";
   report.qualitativeNotes = [
-    `Football IQ: ${interviewRatingLabel(prospect.footballIQ)}`,
+    `Football IQ: ${interviewRatingLabel(prospect.footballIQ)}${interviewDetail(prospect.footballIQ)}`,
     `Development: ${prospect.developmentTrait}`,
-    `Game speed: ${interviewRatingLabel(prospect.gameSpeed)}`
+    `Game speed: ${interviewRatingLabel(prospect.gameSpeed)}${interviewDetail(prospect.gameSpeed)}`
   ];
   saveGame(); render();
   return true;
@@ -1205,7 +1324,8 @@ function openPlayerModal(playerId) {
   const dead = getCutDeadCap(p);
   const canRestructure = p.squad === "ACTIVE" && p.contract.yearsLeft >= 2 && p.contract.baseSalary > 1.2;
   const spreadYrs = Math.min(5, p.contract.yearsLeft);
-  const restructureSave = canRestructure ? round1((p.contract.baseSalary - 1.1) - ((p.contract.baseSalary - 1.1) / spreadYrs)) : 0;
+  const convertible = round1(p.contract.baseSalary - Math.max(0.5, 1.1 - getGmModifier("restructure")));
+  const restructureSave = canRestructure ? round1(convertible - round1(convertible / spreadYrs)) : 0;
   const incentives = p.contract.incentives || {};
   const hasIncentives = (incentives.playingTime || 0) > 0 || (incentives.milestone || 0) > 0;
 

@@ -13,3 +13,11 @@ Trade values use a Rich Hill-style exponential chart (`max(1, round(1000 × 0.96
 ## Franchise schema v2
 
 New franchises use `SCHEMA_VERSION = 2`. Saves from older schemas are discarded when save slots are read; valid v2 saves are preserved. Teams now store offensive/defensive schemes, owner preferences and staff budgets, expanded coaching/medical/scouting staff, and per-team scouting reports. Annual front-office cost includes staff salaries and the scouting budget. Players and prospects share position archetypes, upgrade buckets, XP, hidden traits, and an explicit injury state. Scouting progress, combine access, interviews, and qualitative reports are team-specific rather than stored on the shared prospect.
+
+## GM career
+
+The GM Office tracks a personal balance in millions, entirely separate from team cash and the player cap. At each offseason rollover, the GM receives salary less 30% personal overhead, plus a playoff bonus for reaching the postseason and a championship bonus for winning the title. Contracts expire after their final paid season; an extension or, at 20 or lower owner approval, offers from three other teams must be accepted before the draft. Owner approval changes with the regular-season record, a nine-win directive, championships, and GM skills.
+
+Every win grants 10 XP, a drafted player with 75 or higher overall grants 20 XP, and meeting the nine-win directive grants 30 XP. Each level requires 100 times the current level in XP and awards one skill point. Skills must be unlocked in tier order; each costs one point, and cross-discipline tiers 1–3 additionally cost $1.50M, $2.25M, and $3.00M respectively. Cross-discipline tiers 4–5 are unavailable.
+
+From age 65, a GM can hire a protégé. After the season at age 68 or older, retirement transfers half the personal balance and up to two selected unlocked skills, each at 20% strength per mentorship year (maximum 100%). At 75 retirement is automatic; if necessary, a successor is created automatically and the first two unlocked skills are inherited. The league and its history continue unchanged. Existing schema-v2 saves without a career profile receive a default profile on load.
