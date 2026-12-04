@@ -1170,8 +1170,7 @@ function getCutDeadCap(player) {
 
 function getRemainingProratedBonus(contract) {
   if (Array.isArray(contract.bonusProrationSchedule)) {
-    return round1(contract.bonusProrationSchedule.slice(0, contract.yearsLeft)
-      .reduce((sum, amount) => sum + amount, 0));
+    return round1(contract.bonusProrationSchedule.reduce((sum, amount) => sum + amount, 0));
   }
   return round1(Math.max(0, contract.yearsLeft) * contract.proratedBonus);
 }

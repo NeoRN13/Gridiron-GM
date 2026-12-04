@@ -698,8 +698,9 @@ function updateNegotiationPreview(playerId) {
   const preview = getNegotiationCapPreview(G.teams[G.userTeamId], {
     years: Number(document.getElementById("negYears").value),
     baseSalary: Number(document.getElementById("negBaseSalary").value),
-    signingBonus: Number(document.getElementById("negSigningBonus").value)
-  });
+    signingBonus: Number(document.getElementById("negSigningBonus").value),
+    voidYears: Number(document.getElementById("negVoidYears").value || 0)
+  }, player);
   document.getElementById("negCapBefore").textContent = fmtM(preview.capBefore);
   const capHitElement = document.getElementById("negCapHit");
   const capAfterElement = document.getElementById("negCapAfter");
@@ -735,6 +736,7 @@ function updateNegotiationPreview(playerId) {
     signingBonus: Number(document.getElementById("negSigningBonus").value),
     playingTimeBonus: Number(document.getElementById("negPlayingBonus").value),
     milestoneBonus: Number(document.getElementById("negMilestoneBonus").value),
+    voidYears: Number(document.getElementById("negVoidYears").value || 0),
     autoRestructureClause: Boolean(clause.checked)
   }));
 }
@@ -808,7 +810,7 @@ function openFreeAgentNegotiationModal(playerId, isExpiringPlayer = false) {
   const currentStats = ensureStats(player);
   const careerStats = ensureCareerStats(player);
   const latestSeason = player.lastSeasonYear ? `${player.lastSeasonYear} season` : "Most recent season";
-  const preview = getNegotiationCapPreview(G.teams[G.userTeamId], ask);
+  const preview = getNegotiationCapPreview(G.teams[G.userTeamId], ask, player);
   const comparison = getPositionContractComparison(player, preview.capHit);
   const sample = comparison.count
     ? `${comparison.count} active ${player.pos}s; ${comparison.basis}`
@@ -843,6 +845,7 @@ function openFreeAgentNegotiationModal(playerId, isExpiringPlayer = false) {
       <label>Years<input id="negYears" type="number" min="1" max="5" step="1" value="${ask.years}" oninput="updateNegotiationPreview('${player.id}')"></label>
       <label>Base salary / year (M)<input id="negBaseSalary" type="number" min="0.1" step="0.1" value="${ask.baseSalary.toFixed(1)}" oninput="updateNegotiationPreview('${player.id}')"></label>
       <label>Signing bonus (M)<input id="negSigningBonus" type="number" min="0" step="0.1" value="${ask.signingBonus.toFixed(1)}" oninput="updateNegotiationPreview('${player.id}')"></label>
+      <label>Void years<input id="negVoidYears" type="number" min="0" max="4" step="1" value="0" oninput="updateNegotiationPreview('${player.id}')"></label>
       <label>Playing-time incentive / year (M)<input id="negPlayingBonus" type="number" min="0" step="0.1" value="${ask.playingTimeBonus.toFixed(1)}" oninput="updateNegotiationPreview('${player.id}')"></label>
       <label>Milestone incentive / year (M)<input id="negMilestoneBonus" type="number" min="0" step="0.1" value="${ask.milestoneBonus.toFixed(1)}" oninput="updateNegotiationPreview('${player.id}')"></label>
     </div>
@@ -872,6 +875,7 @@ function submitFreeAgentOffer(playerId) {
     signingBonus: Number(document.getElementById("negSigningBonus").value),
     playingTimeBonus: Number(document.getElementById("negPlayingBonus").value),
     milestoneBonus: Number(document.getElementById("negMilestoneBonus").value),
+    voidYears: Number(document.getElementById("negVoidYears").value || 0),
     autoRestructureClause: Boolean(document.getElementById("negAutoRestructure").checked)
   };
   const response = signFreeAgent(playerId, offer);
@@ -1446,7 +1450,11 @@ function openPlayerModal(playerId) {
   if (!p) return;
   const dead = getCutDeadCap(p);
   const postJune1CutsRemaining = getPostJune1CutsRemaining(t);
-  const restructureTerms = getRestructureTerms(p, t);
+  const existingVoidYears = p.contract.voidYears || 0;
+  const minimumVoidYears = p.contract.yearsLeft === 1 && existingVoidYears === 0 ? 1 : 0;
+  const restructureTerms = getRestructureTerms(p, t, minimumVoidYears);
+  const canDesignatePostJune1 = p.squad === "ACTIVE" &&
+    (p.contract.yearsLeft > 1 || existingVoidYears > 0);
   const incentives = p.contract.incentives || {};
   const hasIncentives = (incentives.playingTime || 0) > 0 || (incentives.milestone || 0) > 0;
 
@@ -1464,12 +1472,13 @@ function openPlayerModal(playerId) {
     ${p.traits && p.traits.length ? `<p>Traits: ${p.traits.map(escapeGmText).join(", ")}</p>` : ""}
     <div class="card" style="background:var(--card-alt)">
       <div class="row"><span>Years Remaining</span><b>${p.contract.yearsLeft} yrs</b></div>
+      ${existingVoidYears ? `<div class="row"><span>Void Years</span><b>${existingVoidYears}</b></div>` : ""}
       <div class="row"><span>Base Salary</span><b>${fmtM(p.contract.baseSalary)}</b></div>
       <div class="row"><span>Prorated Signing Bonus</span><b>${fmtM(p.contract.proratedBonus)}/yr</b></div>
       <div class="row"><span>Total Cap Hit</span><b>${fmtM(p.contract.baseSalary + p.contract.proratedBonus)}</b></div>
       ${hasIncentives ? `<div class="row"><span>Conditional Incentives</span><span>${fmtM(incentives.playingTime || 0)} for 14 games • ${fmtM(incentives.milestone || 0)} for ${getMilestoneDescription(p)}</span></div>` : ""}
       <div class="row"><span>Standard Cut Dead Cap</span><span style="color:var(--red)">${fmtM(dead.totalAccel)} (Saves ${fmtM(dead.netSavingsNow)})</span></div>
-      ${p.contract.yearsLeft > 1 && p.squad === "ACTIVE" ? `<div class="row"><span>Post-June 1 Cut Split (${postJune1CutsRemaining}/2 remaining)</span><span>${fmtM(dead.postJuneNow)} now / ${fmtM(dead.postJuneNext)} next yr</span></div>` : ""}
+      ${canDesignatePostJune1 ? `<div class="row"><span>Post-June 1 Cut Split (${postJune1CutsRemaining}/2 remaining)</span><span>${fmtM(dead.postJuneNow)} now / ${fmtM(dead.postJuneNext)} next yr</span></div>` : ""}
     </div>
         <div class="card" style="background:var(--card-alt);font-size:12px">
       <b>${G.year} Stats (${ensureStats(p).games} GP):</b>
@@ -1488,12 +1497,20 @@ function openPlayerModal(playerId) {
         : `<button class="secondary" onclick="toggleSquad('${p.id}')">
             ${p.squad === "PS" ? "Promote to 53-Man Active Roster" : "Demote to 16-Man Practice Squad"}
           </button>`}
-      ${!restructureTerms.reason ? `<button class="success" onclick="restructureContract('${p.id}')">Restructure Base to Bonus (Save ${fmtM(restructureTerms.savings)} Now)</button>` : ""}
+      ${!restructureTerms.reason ? `<label>Additional void years
+        <input id="restructureVoidYears" type="number" min="${minimumVoidYears}" max="${4 - existingVoidYears}" step="1" value="${minimumVoidYears}">
+        </label><button class="success" onclick="submitPlayerRestructure('${p.id}')">Restructure Base to Bonus</button>` : ""}
+      ${G.phase === "CONTRACT_DECISIONS" && p.squad === "ACTIVE" && !p.pendingContract && !p.pendingRelease
+        ? `<button class="secondary" onclick="openFreeAgentNegotiationModal('${p.id}', true)">Negotiate Extension</button>` : ""}
       <button class="danger" onclick="cutPlayer('${p.id}', false)">Release Player (Standard Cut)</button>
-      ${p.contract.yearsLeft > 1 && p.squad === "ACTIVE" ? `<button class="secondary" ${postJune1CutsRemaining === 0 ? "disabled" : ""} onclick="cutPlayer('${p.id}', true)">Designate Post-June 1 Cut (${postJune1CutsRemaining}/2 remaining)</button>` : ""}
+      ${canDesignatePostJune1 ? `<button class="secondary" ${postJune1CutsRemaining === 0 ? "disabled" : ""} onclick="cutPlayer('${p.id}', true)">Designate Post-June 1 Cut (${postJune1CutsRemaining}/2 remaining)</button>` : ""}
       <button class="secondary" onclick="closeModal()">Close</button>
     </div>
   `);
+}
+
+function submitPlayerRestructure(playerId) {
+  return restructureContract(playerId, Number(document.getElementById("restructureVoidYears").value));
 }
 
 function switchUserTeamModal() {

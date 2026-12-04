@@ -967,25 +967,45 @@ function getMilestoneDescription(player) {
 function getProjectedTeamCapSpace(team) {
   const rollover = G.pendingSeasonRollover;
   if (!rollover) return getTeamCapInfo(team).space;
-  const commitments = team.roster.reduce((total, player) => {
-    if (player.pendingRelease) return total;
-    if (player.squad === "ACTIVE") {
-      const contract = player.pendingContract || player.contract;
-      if (!player.pendingContract && player.contract.yearsLeft <= 1) return total;
-      const bonus = !player.pendingContract && Array.isArray(contract.bonusProrationSchedule)
-        ? contract.bonusProrationSchedule[1] || 0 : contract.proratedBonus;
-      const base = !player.pendingContract && Number.isFinite(contract.baseSalaryAfterRestructure)
-        ? contract.baseSalaryAfterRestructure : contract.baseSalary;
-      return total + base + bonus;
-    }
-    if (player.pendingContract) return total + 0.3;
-    return player.contract.yearsLeft > 1 ? total + 0.3 : total;
-  }, team.deadCapNext);
+  const commitments = team.roster.reduce((total, player) =>
+    total + getProjectedPlayerCommitment(player), team.deadCapNext);
   return round1(rollover.nextLeagueBaseCap + (rollover.rolloverCaps[team.id] || 0) - commitments);
 }
 
-function getNegotiationCapPreview(team, offer) {
-  const capBefore = G.phase === "CONTRACT_DECISIONS"
+function getFutureBonusSchedule(contract) {
+  if (Array.isArray(contract.bonusProrationSchedule)) return contract.bonusProrationSchedule.slice(1);
+  return Array.from({ length: Math.max(0, contract.yearsLeft - 1) }, () => contract.proratedBonus);
+}
+
+function getProjectedPlayerCommitment(player) {
+  const contract = player.pendingContract || player.contract;
+  if (!player.pendingContract && (player.pendingRelease || contract.yearsLeft <= 1)) {
+    return round1(getFutureBonusSchedule(contract).reduce((sum, amount) => sum + amount, 0));
+  }
+  if (player.squad !== "ACTIVE") return 0.3;
+  const bonus = !player.pendingContract && Array.isArray(contract.bonusProrationSchedule)
+    ? contract.bonusProrationSchedule[1] || 0 : contract.proratedBonus;
+  const base = !player.pendingContract && Number.isFinite(contract.baseSalaryAfterRestructure)
+    ? contract.baseSalaryAfterRestructure : contract.baseSalary;
+  return round1(base + bonus);
+}
+
+function getOfferBonusSchedule(player, offer, isResigning) {
+  const voidYears = offer.voidYears === undefined ? 0 : offer.voidYears;
+  if (!Number.isInteger(voidYears) || voidYears < 0 || voidYears > 4) return null;
+  const carried = isResigning ? getFutureBonusSchedule(player.contract) : [];
+  if (carried.length > offer.years) return null;
+  const length = offer.years + voidYears;
+  const proratedYears = Math.min(5, length);
+  const tenths = Math.round(offer.signingBonus * 10);
+  return Array.from({ length }, (_, index) => round1((carried[index] || 0) +
+    (index < proratedYears
+      ? (Math.floor(tenths / proratedYears) + (index < tenths % proratedYears ? 1 : 0)) / 10
+      : 0)));
+}
+
+function getNegotiationCapPreview(team, offer, player = null) {
+  let capBefore = G.phase === "CONTRACT_DECISIONS"
     ? getProjectedTeamCapSpace(team)
     : getTeamCapInfo(team).space;
   const years = Number(offer.years);
@@ -996,7 +1016,13 @@ function getNegotiationCapPreview(team, offer) {
       !Number.isFinite(signingBonus) || signingBonus < 0) {
     return { capBefore, capHit: null, capAfter: null };
   }
-  const capHit = round1(baseSalary + signingBonus / years);
+  const isResigning = G.phase === "CONTRACT_DECISIONS" && player;
+  if (isResigning && G.pendingSeasonRollover) {
+    capBefore = round1(capBefore + getProjectedPlayerCommitment(player));
+  }
+  const schedule = getOfferBonusSchedule(player, { ...offer, years, signingBonus }, isResigning);
+  if (!schedule) return { capBefore, capHit: null, capAfter: null };
+  const capHit = round1(baseSalary + schedule[0]);
   return { capBefore, capHit, capAfter: round1(capBefore - capHit) };
 }
 
@@ -1042,7 +1068,8 @@ function evaluateFreeAgentOffer(player, team, offer) {
   }
   const playerIsAvailable = player && (isResigning
     ? team.roster.some(candidate => candidate.id === player.id) &&
-      G.pendingContractDecisions.includes(player.id)
+      !player.pendingContract && !player.pendingRelease &&
+      (G.pendingContractDecisions.includes(player.id) || player.contract.yearsLeft > 1)
     : G.freeAgents.some(candidate => candidate.id === player.id));
   if (!player || !playerIsAvailable) {
     return { accepted: false, reason: "This player is no longer available." };
@@ -1068,8 +1095,12 @@ function evaluateFreeAgentOffer(player, team, offer) {
   if (!isResigning && team.roster.filter(p => p.squad === "ACTIVE").length >= 53) {
     return { accepted: false, reason: "Your active roster is full. Create a roster spot before signing a player." };
   }
-  const capHit = round1(offer.baseSalary + offer.signingBonus / offer.years);
-  const capSpace = isResigning ? getProjectedTeamCapSpace(team) : getTeamCapInfo(team).space;
+  const schedule = getOfferBonusSchedule(player, offer, isResigning);
+  if (!schedule) {
+    return { accepted: false, reason: "Enter 0–4 void years and extend through all remaining bonus years." };
+  }
+  const capHit = round1(offer.baseSalary + schedule[0]);
+  const capSpace = getNegotiationCapPreview(team, offer, player).capBefore;
   if (capHit > capSpace) return { accepted: false, reason: `That offer adds ${fmtM(capHit)} to the cap, but only ${fmtM(capSpace)} is available.` };
   if (offer.signingBonus > team.cash) return { accepted: false, reason: `The signing bonus exceeds your available cash of ${fmtM(team.cash)}.` };
 
@@ -1126,11 +1157,14 @@ function signFreeAgent(playerId, offer) {
   if (!response.accepted) return response;
 
   team.cash = round1(team.cash - offer.signingBonus);
+  const bonusProrationSchedule = getOfferBonusSchedule(player, offer, isResigning);
   const contract = {
     yearsLeft: offer.years,
     originalYears: offer.years,
     baseSalary: round1(offer.baseSalary),
-    proratedBonus: round1(offer.signingBonus / offer.years),
+    proratedBonus: bonusProrationSchedule[0],
+    bonusProrationSchedule,
+    voidYears: offer.voidYears || 0,
     autoRestructureClause: Boolean(offer.autoRestructureClause),
     incentives: {
       playingTime: round1(offer.playingTimeBonus),
@@ -1857,6 +1891,7 @@ function processSeasonRolloverAndCap() {
         p.contract.yearsLeft = 0;
       }
       if (p.contract.yearsLeft > 0) return true;
+      t.deadCapCurrent = round1(t.deadCapCurrent + getRemainingProratedBonus(p.contract));
       p.previousTeamId = t.id;
       G.freeAgents.push(p);
       return false;
@@ -1895,7 +1930,8 @@ function cutPlayer(playerId, postJune1 = false) {
   const idx = team.roster.findIndex(p => p.id === playerId);
   if (idx === -1) return false;
   const p = team.roster[idx];
-  if (postJune1 && (p.squad !== "ACTIVE" || p.contract.yearsLeft <= 1)) {
+  if (postJune1 && (p.squad !== "ACTIVE" ||
+      (p.contract.yearsLeft <= 1 && !(p.contract.voidYears > 0)))) {
     alert("A Post-June 1 designation requires an active player with multiple contract years remaining.");
     return false;
   }
@@ -1906,7 +1942,7 @@ function cutPlayer(playerId, postJune1 = false) {
   const dead = getCutDeadCap(p);
 
   if (p.squad !== "PS") {
-    if (postJune1 && p.contract.yearsLeft > 1) {
+    if (postJune1) {
       team.deadCapCurrent = round1(team.deadCapCurrent + dead.postJuneNow);
       team.deadCapNext = round1(team.deadCapNext + dead.postJuneNext);
       team.postJune1CutsRemaining = getPostJune1CutsRemaining(team) - 1;
@@ -1919,33 +1955,44 @@ function cutPlayer(playerId, postJune1 = false) {
   return true;
 }
 
-function getRestructureTerms(player, team) {
-  if (!player || player.squad !== "ACTIVE" || player.contract.yearsLeft < 2) {
-    return { reason: "Restructures require an active player with at least two contract years remaining." };
+function getRestructureTerms(player, team, additionalVoidYears = 0) {
+  if (!player || player.squad !== "ACTIVE" || player.contract.yearsLeft < 1) {
+    return { reason: "Restructures require an active player with a current contract." };
+  }
+  const existingVoidYears = player.contract.voidYears || 0;
+  if (!Number.isInteger(additionalVoidYears) || additionalVoidYears < 0 ||
+      additionalVoidYears > 4 || existingVoidYears + additionalVoidYears > 4) {
+    return { reason: "A contract may have at most four void years." };
+  }
+  if (player.contract.yearsLeft + existingVoidYears + additionalVoidYears < 2) {
+    return { reason: "Restructures require at least two active or void contract years." };
   }
   if (player.restructuredThisYear) return { reason: "This player has already been restructured this league year." };
   const minimum = Math.max(0.9, round1(1.1 - (team.id === G.userTeamId ? getGmModifier("restructure") : 0)));
   const convertible = round1(player.contract.baseSalary - minimum);
   if (convertible <= 0) return { reason: "The player's base salary is already at the minimum." };
   if (team.cash < convertible) return { reason: "Insufficient team cash to pay the signing bonus." };
-  const years = Math.min(5, player.contract.yearsLeft);
+  const years = Math.min(5, player.contract.yearsLeft + existingVoidYears + additionalVoidYears);
   const tenths = Math.round(convertible * 10);
   const amounts = Array.from({ length: years }, (_, index) =>
     (Math.floor(tenths / years) + (index < tenths % years ? 1 : 0)) / 10);
   return { convertible, amounts, savings: round1(convertible - amounts[0]) };
 }
 
-function applyPlayerRestructure(team, player) {
-  const terms = getRestructureTerms(player, team);
+function applyPlayerRestructure(team, player, additionalVoidYears = 0) {
+  const terms = getRestructureTerms(player, team, additionalVoidYears);
   if (terms.reason) return { accepted: false, reason: terms.reason };
   const contract = player.contract;
   const schedule = Array.isArray(contract.bonusProrationSchedule)
     ? contract.bonusProrationSchedule.slice()
     : Array.from({ length: contract.yearsLeft }, () => contract.proratedBonus);
+  const totalYears = contract.yearsLeft + (contract.voidYears || 0) + additionalVoidYears;
+  while (schedule.length < totalYears) schedule.push(0);
   terms.amounts.forEach((amount, index) => {
     schedule[index] = round1(schedule[index] + amount);
   });
   contract.bonusProrationSchedule = schedule;
+  contract.voidYears = (contract.voidYears || 0) + additionalVoidYears;
   contract.proratedBonus = schedule[0];
   contract.baseSalaryAfterRestructure = contract.baseSalary;
   contract.baseSalary = round1(contract.baseSalary - terms.convertible);
@@ -1975,10 +2022,10 @@ function applyAutomaticRestructures(team) {
   }
 }
 
-function restructureContract(playerId) {
+function restructureContract(playerId, additionalVoidYears = 0) {
   const team = G.teams[G.userTeamId];
   const player = team.roster.find(candidate => candidate.id === playerId);
-  const result = applyPlayerRestructure(team, player);
+  const result = applyPlayerRestructure(team, player, additionalVoidYears);
   if (!result.accepted) { alert(result.reason); return false; }
   closeModal(); saveGame(); render();
   return true;

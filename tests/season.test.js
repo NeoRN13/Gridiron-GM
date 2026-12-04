@@ -220,6 +220,82 @@ test("restructures update a pending rollover and project the restored base salar
   assert.ok(Math.abs(run("getProjectedTeamCapSpace(team)") - projected - 8.9) < 0.00001);
 });
 
+test("void-year bonus accelerates at expiration and a post-June 1 cut splits it", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  run(`globalThis.team = G.teams[G.userTeamId]; globalThis.player = team.roster[0];
+    team.roster = [player]; team.cash = 50; team.deadCapCurrent = 0; team.deadCapNext = 0;
+    player.age = 23; player.squad = 'ACTIVE';
+    player.contract = {yearsLeft:1,originalYears:1,baseSalary:10.1,proratedBonus:1};
+    restructureContract(player.id, 2);`);
+  assert.equal(run("getRemainingProratedBonus(player.contract)"), 10);
+  assert.equal(run("getCutDeadCap(player).postJuneNow"), 4);
+  assert.equal(run("getCutDeadCap(player).postJuneNext"), 6);
+  run("beginContractDecisions()");
+  const projected = run("getProjectedTeamCapSpace(team)");
+  run("player.contract.bonusProrationSchedule[1] = 0");
+  assert.equal(run("getProjectedTeamCapSpace(team)") - projected, 3);
+  run("player.contract.bonusProrationSchedule[1] = 3; processSeasonRolloverAndCap()");
+  assert.equal(run("team.deadCapCurrent"), 6);
+  assert.equal(run("team.roster.includes(player)"), false);
+  assert.equal(run("G.freeAgents.includes(player)"), true);
+});
+
+test("pre-void extensions carry existing proration into active contract years", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  run(`globalThis.team = G.teams[G.userTeamId]; globalThis.player = team.roster[0];
+    team.roster = [player]; team.cash = 50; team.deadCapCurrent = 0; team.deadCapNext = 0;
+    player.age = 23; player.squad = 'ACTIVE';
+    player.contract = {yearsLeft:1,originalYears:1,baseSalary:10.1,proratedBonus:1};
+    restructureContract(player.id, 2);
+    beginContractDecisions();
+    globalThis.offer = {years:1,baseSalary:5000,signingBonus:0,playingTimeBonus:0,milestoneBonus:0};`);
+  assert.match(run("evaluateFreeAgentOffer(player, team, offer).reason"), /remaining bonus years/);
+  run("offer.years = 2");
+  assert.equal(run("signFreeAgent(player.id, offer).accepted"), true);
+  assert.equal(run("player.pendingContract.bonusProrationSchedule[0]"), 3);
+  assert.equal(run("player.pendingContract.bonusProrationSchedule[1]"), 3);
+  run("processSeasonRolloverAndCap()");
+  assert.equal(run("team.deadCapCurrent"), 0);
+  assert.equal(run("player.contract.yearsLeft"), 2);
+  assert.equal(run("player.contract.voidYears"), 0);
+  assert.equal(run("getRemainingProratedBonus(player.contract)"), 6);
+});
+
+test("post-June 1 cuts include void-year proration in next year's dead cap", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  run(`globalThis.team = G.teams[G.userTeamId]; globalThis.player = team.roster[0];
+    team.cash = 50; team.deadCapCurrent = 0; team.deadCapNext = 0;
+    player.squad = 'ACTIVE';
+    player.contract = {yearsLeft:1,originalYears:1,baseSalary:10.1,proratedBonus:1};
+    restructureContract(player.id, 2);`);
+  assert.equal(run("cutPlayer(player.id, true)"), true);
+  assert.equal(run("team.deadCapCurrent"), 4);
+  assert.equal(run("team.deadCapNext"), 6);
+  assert.equal(run("getPostJune1CutsRemaining(team)"), 1);
+});
+
+test("early extensions preserve old proration and can add void years", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  run(`globalThis.team = G.teams[G.userTeamId]; globalThis.player = team.roster[0];
+    team.roster = [player]; team.cash = 50;
+    player.age = 23; player.squad = 'ACTIVE';
+    player.contract = {yearsLeft:3,originalYears:3,baseSalary:10.1,proratedBonus:0};
+    restructureContract(player.id, 2);
+    beginContractDecisions();
+    globalThis.offer = {years:4,baseSalary:5000,signingBonus:5,playingTimeBonus:0,milestoneBonus:0,voidYears:1};`);
+  assert.equal(run("signFreeAgent(player.id, offer).accepted"), true);
+  assert.equal(run("player.pendingContract.voidYears"), 1);
+  assert.equal(run("player.pendingContract.proratedBonus"), 2.8);
+  assert.equal(run("getRemainingProratedBonus(player.pendingContract)"), 12.2);
+  run("processSeasonRolloverAndCap()");
+  assert.equal(run("player.contract.yearsLeft"), 4);
+  assert.equal(run("getRemainingProratedBonus(player.contract)"), 12.2);
+});
+
 test("post-June 1 designations split bonus, persist, and reset once at rollover", async () => {
   const context = await createGame();
   const run = script => vm.runInContext(script, context);

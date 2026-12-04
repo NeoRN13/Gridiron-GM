@@ -14,7 +14,9 @@ Trade values use a Rich Hill-style exponential chart (`max(1, round(1000 × 0.96
 
 Each team may designate up to two eligible active-player cuts per league year as Post-June 1 cuts. The current year's prorated bonus remains on the current cap, and the remaining prorated bonus moves to next year's dead cap. Unused designations do not carry over; the counter resets at offseason rollover. Existing v2 saves without the counter start with two available.
 
-Active players with at least two years left can have the current year's base salary converted to an immediately paid bonus, subject to team cash and once per player per league year. The bonus is prorated over at most five remaining years, with rounding allocated across the schedule; future base salaries are unchanged.
+Active players can have the current year's base salary converted to an immediately paid bonus, subject to team cash and once per player per league year. The bonus is prorated over at most five remaining active or void years, with rounding allocated across the schedule; future base salaries are unchanged.
+
+Restructures and negotiated contracts may add up to four void years. A one-year deal needs at least one void year to be restructured. Remaining void-year bonus accelerates at natural expiration or a standard cut, while a Post-June 1 cut moves future bonus to the following year. An extension signed before expiration carries the old future bonus into active years without acceleration; its term must cover those years.
 
 Players may have the Team Loyal or Mercenary trait. An original-team draft pick can earn Team Loyal when re-signing, unless they are a Mercenary. A re-signing offer of at least three years can include an auto-restructure clause only for a Team Loyal player rated at least 90 without the Mercenary trait. CPU teams prioritize existing clauses when restructuring over-cap rosters and only do so when the bonus is affordable; other restructures are treated as mutually agreed.
 
