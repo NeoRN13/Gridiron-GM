@@ -691,6 +691,10 @@ function updateNegotiationPreview(playerId) {
     ? G.teams[G.userTeamId].roster.find(candidate => candidate.id === playerId)
     : (G.freeAgents || []).find(candidate => candidate.id === playerId);
   if (!player) return;
+  const clause = document.getElementById("negAutoRestructure");
+  clause.disabled = !canOfferAutoRestructureClause(player, G.phase === "CONTRACT_DECISIONS",
+    Number(document.getElementById("negYears").value));
+  if (clause.disabled) clause.checked = false;
   const preview = getNegotiationCapPreview(G.teams[G.userTeamId], {
     years: Number(document.getElementById("negYears").value),
     baseSalary: Number(document.getElementById("negBaseSalary").value),
@@ -730,7 +734,8 @@ function updateNegotiationPreview(playerId) {
     baseSalary: Number(document.getElementById("negBaseSalary").value),
     signingBonus: Number(document.getElementById("negSigningBonus").value),
     playingTimeBonus: Number(document.getElementById("negPlayingBonus").value),
-    milestoneBonus: Number(document.getElementById("negMilestoneBonus").value)
+    milestoneBonus: Number(document.getElementById("negMilestoneBonus").value),
+    autoRestructureClause: Boolean(clause.checked)
   }));
 }
 
@@ -788,6 +793,7 @@ function openFreeAgentNegotiationModal(playerId, isExpiringPlayer = false) {
     ? G.teams[G.userTeamId].roster.find(candidate => candidate.id === playerId)
     : (G.freeAgents || []).find(candidate => candidate.id === playerId);
   if (!player) return;
+  ensureContractTraits(player);
   const ask = getPlayerAskingTerms(player);
   const isResigning = isExpiringPlayer || player.previousTeamId === G.userTeamId;
   const preferenceNames = { winning: "Winning", role: "Playing time", market: "Market size", loyalty: "Loyalty" };
@@ -840,6 +846,7 @@ function openFreeAgentNegotiationModal(playerId, isExpiringPlayer = false) {
       <label>Playing-time incentive / year (M)<input id="negPlayingBonus" type="number" min="0" step="0.1" value="${ask.playingTimeBonus.toFixed(1)}" oninput="updateNegotiationPreview('${player.id}')"></label>
       <label>Milestone incentive / year (M)<input id="negMilestoneBonus" type="number" min="0" step="0.1" value="${ask.milestoneBonus.toFixed(1)}" oninput="updateNegotiationPreview('${player.id}')"></label>
     </div>
+    <label><input id="negAutoRestructure" type="checkbox" onchange="updateNegotiationPreview('${player.id}')"> Unilateral auto-restructure clause (Team Loyal, 90+ OVR, extension of at least 3 years)</label>
     <div class="card" style="background:var(--card-alt)">
       <div class="card-header"><span>Cap and Positional Value Preview</span></div>
       <div class="row"><span>Available cap before offer</span><b id="negCapBefore">${fmtM(preview.capBefore)}</b></div>
@@ -864,7 +871,8 @@ function submitFreeAgentOffer(playerId) {
     baseSalary: Number(document.getElementById("negBaseSalary").value),
     signingBonus: Number(document.getElementById("negSigningBonus").value),
     playingTimeBonus: Number(document.getElementById("negPlayingBonus").value),
-    milestoneBonus: Number(document.getElementById("negMilestoneBonus").value)
+    milestoneBonus: Number(document.getElementById("negMilestoneBonus").value),
+    autoRestructureClause: Boolean(document.getElementById("negAutoRestructure").checked)
   };
   const response = signFreeAgent(playerId, offer);
   if (response.accepted) {

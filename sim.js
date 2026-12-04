@@ -384,7 +384,7 @@ function getEffectiveOvr(player) {
 
 function ensureProgressionAttributes(player) {
   if (!player.motivationArchetype) player.motivationArchetype = generateMotivationArchetype();
-  if (!Array.isArray(player.traits)) player.traits = [];
+  ensureContractTraits(player);
   if (!player.progressionBaseline) {
     PROGRESSION_ATTRIBUTES.forEach(key => {
       if (!Number.isFinite(player[key])) player[key] = player.ovr;
@@ -1053,10 +1053,17 @@ function evaluateFreeAgentOffer(player, team, offer) {
   if (!offer || typeof offer !== "object") {
     return { accepted: false, reason: "Enter a valid contract offer." };
   }
+  ensureContractTraits(player);
+  if (offer.autoRestructureClause !== undefined && typeof offer.autoRestructureClause !== "boolean") {
+    return { accepted: false, reason: "Select a valid auto-restructure clause option." };
+  }
   const money = [offer.baseSalary, offer.signingBonus, offer.playingTimeBonus, offer.milestoneBonus];
   if (!Number.isInteger(offer.years) || offer.years < 1 || offer.years > 5 ||
       money.some(amount => !Number.isFinite(amount) || amount < 0) || offer.baseSalary <= 0) {
     return { accepted: false, reason: "Enter a valid contract term and non-negative offer amounts." };
+  }
+  if (offer.autoRestructureClause && !canOfferAutoRestructureClause(player, isResigning, offer.years)) {
+    return { accepted: false, reason: "The auto-restructure clause requires a long-term extension for a Team Loyal player rated 90 or higher without the Mercenary trait." };
   }
   if (!isResigning && team.roster.filter(p => p.squad === "ACTIVE").length >= 53) {
     return { accepted: false, reason: "Your active roster is full. Create a roster spot before signing a player." };
@@ -1102,6 +1109,12 @@ function evaluateFreeAgentOffer(player, team, offer) {
   };
 }
 
+function canOfferAutoRestructureClause(player, isResigning, years) {
+  return Boolean(isResigning && years >= 3 && player && player.ovr >= 90 &&
+    Array.isArray(player.traits) && player.traits.includes("Team Loyal") &&
+    !player.traits.includes("Mercenary"));
+}
+
 function signFreeAgent(playerId, offer) {
   const team = G.teams[G.userTeamId];
   const isResigning = G.phase === "CONTRACT_DECISIONS";
@@ -1118,6 +1131,7 @@ function signFreeAgent(playerId, offer) {
     originalYears: offer.years,
     baseSalary: round1(offer.baseSalary),
     proratedBonus: round1(offer.signingBonus / offer.years),
+    autoRestructureClause: Boolean(offer.autoRestructureClause),
     incentives: {
       playingTime: round1(offer.playingTimeBonus),
       milestone: round1(offer.milestoneBonus)
@@ -1125,6 +1139,10 @@ function signFreeAgent(playerId, offer) {
   };
   if (isResigning) {
     player.pendingContract = contract;
+    if (player.draftedBy === team.id) {
+      ensureContractTraits(player);
+      if (!player.traits.includes("Mercenary")) addProgressionTrait(player, "Team Loyal", []);
+    }
     player.pendingTopExtension = isTopTenExtension(player, contract);
     player.pendingHighGuarantee = offer.signingBonus >=
       (offer.baseSalary * offer.years + offer.signingBonus) * 0.5;
@@ -1694,6 +1712,7 @@ function advanceOffseasonStage() {
     G.phase = "OFFSEASON";
     G.offseasonStage = "FREE_AGENCY";
     processSeasonRolloverAndCap();
+    G.teams.filter(team => team.id !== G.userTeamId).forEach(applyAutomaticRestructures);
     signAiFreeAgents();
     G.news.unshift(`${G.year + 1} league year begins. Unsigned expiring contracts have entered free agency.`);
   } else if (G.phase === "OFFSEASON" && G.offseasonStage === "FREE_AGENCY") {
@@ -1916,11 +1935,9 @@ function getRestructureTerms(player, team) {
   return { convertible, amounts, savings: round1(convertible - amounts[0]) };
 }
 
-function restructureContract(playerId) {
-  const team = G.teams[G.userTeamId];
-  const player = team.roster.find(candidate => candidate.id === playerId);
+function applyPlayerRestructure(team, player) {
   const terms = getRestructureTerms(player, team);
-  if (terms.reason) { alert(terms.reason); return false; }
+  if (terms.reason) return { accepted: false, reason: terms.reason };
   const contract = player.contract;
   const schedule = Array.isArray(contract.bonusProrationSchedule)
     ? contract.bonusProrationSchedule.slice()
@@ -1939,6 +1956,26 @@ function restructureContract(playerId) {
     G.pendingSeasonRollover.rolloverCaps[team.id] =
       round1(Math.max(0, getTeamCapInfo(team).space - earned));
   }
+  return { accepted: true };
+}
+
+function applyAutomaticRestructures(team) {
+  const candidates = team.roster.filter(player => player.contract.autoRestructureClause)
+    .sort((a, b) => b.contract.baseSalary - a.contract.baseSalary);
+  for (const player of candidates) {
+    if (getTeamCapInfo(team).space >= 0) break;
+    const result = applyPlayerRestructure(team, player);
+    if (result.accepted) {
+      G.news.unshift(`${team.city} ${team.name} exercised an auto-restructure clause for ${player.pos} ${player.name}.`);
+    }
+  }
+}
+
+function restructureContract(playerId) {
+  const team = G.teams[G.userTeamId];
+  const player = team.roster.find(candidate => candidate.id === playerId);
+  const result = applyPlayerRestructure(team, player);
+  if (!result.accepted) { alert(result.reason); return false; }
   closeModal(); saveGame(); render();
   return true;
 }

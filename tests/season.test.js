@@ -99,6 +99,73 @@ async function createGame(initializeGame = true) {
   return context;
 }
 
+test("auto-restructure clauses require loyal elite players on long-term extensions", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  assert.equal(run("generateContractTraits(() => 0.05)[0]"), "Team Loyal");
+  assert.equal(run("generateContractTraits(() => 0.15)[0]"), "Mercenary");
+  assert.equal(run("generateContractTraits(() => 0.5).length"), 0);
+  run(`globalThis.team = G.teams[G.userTeamId];
+    globalThis.player = team.roster[0];
+    player.squad = 'ACTIVE'; player.ovr = 90; player.traits = ['Team Loyal'];
+    player.contract.yearsLeft = 1; player.draftedBy = team.id;
+    G.phase = 'CONTRACT_DECISIONS';
+    G.pendingContractDecisions = [player.id];
+    globalThis.offer = {years:3,baseSalary:3000,signingBonus:0,playingTimeBonus:0,milestoneBonus:0,autoRestructureClause:true};`);
+  assert.equal(run("evaluateFreeAgentOffer(player, team, offer).accepted"), true);
+  run("player.ovr = 89");
+  assert.match(run("evaluateFreeAgentOffer(player, team, offer).reason"), /Team Loyal/);
+  run("player.ovr = 90; player.traits = ['Mercenary']");
+  assert.match(run("evaluateFreeAgentOffer(player, team, offer).reason"), /Team Loyal/);
+  run("player.traits = ['Team Loyal', 'Mercenary']");
+  assert.match(run("evaluateFreeAgentOffer(player, team, offer).reason"), /Mercenary/);
+  run("player.traits = []; ");
+  assert.match(run("evaluateFreeAgentOffer(player, team, offer).reason"), /Team Loyal/);
+  run("player.traits = ['Team Loyal']; offer.years = 2");
+  assert.match(run("evaluateFreeAgentOffer(player, team, offer).reason"), /long-term/);
+  run("offer.years = 3");
+  assert.equal(run("signFreeAgent(player.id, offer).accepted"), true);
+  assert.equal(run("player.pendingContract.autoRestructureClause"), true);
+});
+
+test("a drafted player can earn loyalty on a second contract without overwriting mercenary status", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  run(`globalThis.team = G.teams[G.userTeamId];
+    globalThis.players = team.roster.slice(0, 2);
+    players.forEach(p => { p.squad = 'ACTIVE'; p.draftedBy = team.id; p.contract.yearsLeft = 1; });
+    players[0].traits = []; players[1].traits = ['Mercenary'];
+    G.phase = 'CONTRACT_DECISIONS'; G.pendingContractDecisions = players.map(p => p.id);
+    globalThis.offer = {years:3,baseSalary:3000,signingBonus:0,playingTimeBonus:0,milestoneBonus:0};`);
+  assert.equal(run("signFreeAgent(players[0].id, offer).accepted"), true);
+  assert.equal(run("players[0].traits.includes('Team Loyal')"), true);
+  assert.equal(run("signFreeAgent(players[1].id, offer).accepted"), true);
+  assert.equal(run("players[1].traits.includes('Team Loyal')"), false);
+  assert.equal(run("players[1].traits.includes('Mercenary')"), true);
+});
+
+test("CPU exercises a saved auto-restructure clause only when needed and affordable", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  run(`globalThis.team = G.teams[0]; globalThis.player = team.roster[0];
+    team.roster = [player]; team.cash = 20; team.rolloverCap = 0;
+    player.squad = 'ACTIVE';
+    player.contract = {yearsLeft:3,baseSalary:10,proratedBonus:1,autoRestructureClause:true};
+    G.leagueBaseCap = 8;`);
+  assert.ok(run("getTeamCapInfo(team).space") < 0);
+  run("applyAutomaticRestructures(team)");
+  assert.equal(run("player.restructuredThisYear"), true);
+  assert.ok(run("getTeamCapInfo(team).space") >= 0);
+  const cash = run("team.cash");
+  run("applyAutomaticRestructures(team)");
+  assert.equal(run("team.cash"), cash);
+  run(`player.restructuredThisYear = false; player.contract.baseSalary = 10;
+    player.contract.autoRestructureClause = false; G.leagueBaseCap = 1;`);
+  run("applyAutomaticRestructures(team)");
+  assert.equal(run("player.restructuredThisYear"), false);
+  assert.equal(run("team.cash"), cash);
+});
+
 test("restructures pay cash, conserve proration, and are limited to once per league year", async () => {
   const context = await createGame();
   const run = script => vm.runInContext(script, context);

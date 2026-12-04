@@ -16,6 +16,8 @@ Each team may designate up to two eligible active-player cuts per league year as
 
 Active players with at least two years left can have the current year's base salary converted to an immediately paid bonus, subject to team cash and once per player per league year. The bonus is prorated over at most five remaining years, with rounding allocated across the schedule; future base salaries are unchanged.
 
+Players may have the Team Loyal or Mercenary trait. An original-team draft pick can earn Team Loyal when re-signing, unless they are a Mercenary. A re-signing offer of at least three years can include an auto-restructure clause only for a Team Loyal player rated at least 90 without the Mercenary trait. CPU teams exercise existing clauses when over the cap and when the bonus is affordable.
+
 ## Franchise schema v2
 
 New franchises use `SCHEMA_VERSION = 2`. Saves from older schemas are discarded when save slots are read; valid v2 saves are preserved. Teams now store offensive/defensive schemes, owner preferences and staff budgets, expanded coaching/medical/scouting staff, and per-team scouting reports. Annual front-office cost includes staff salaries and the scouting budget. Players and prospects share position archetypes, upgrade buckets, XP, hidden traits, and an explicit injury state. Scouting progress, combine access, interviews, and qualitative reports are team-specific rather than stored on the shared prospect.

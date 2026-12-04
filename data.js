@@ -106,6 +106,7 @@ const POSITION_ARCHETYPES = {
   LS: { archetypes: ["Precision Snapper","Blocking Snapper","Veteran Snapper"], buckets: ["snapAccuracy","blocking","awareness"] }
 };
 const HIDDEN_TRAITS = ["ChipOnShoulder","OffFieldBaggage","WorkoutWarrior","HighMotor","InjuryProne"];
+const CONTRACT_TRAITS = ["Team Loyal", "Mercenary"];
 const OWNER_ARCHETYPES = ["Big Spender","Patient Builder","Win-Now Meddler","Penny Pincher"];
 const OWNER_POLICIES = {
   "Big Spender": { budget:38, patience:7, buyout:0.5, overBudget:1.1 },
@@ -389,6 +390,16 @@ function generateMotivationArchetype() {
     roll < 0.80 ? "Resilient Veteran" : "Complacent";
 }
 
+function generateContractTraits(random = Math.random) {
+  const roll = random();
+  return roll < 0.1 ? [CONTRACT_TRAITS[0]] : roll < 0.2 ? [CONTRACT_TRAITS[1]] : [];
+}
+
+function ensureContractTraits(player) {
+  if (!Array.isArray(player.traits)) player.traits = generateContractTraits();
+  return player.traits;
+}
+
 function genPlayer(pos, isRookie = false, tier = "depth") {
   const age = isRookie ? rand(21, 23) : rand(22, 33);
   const archetype = POSITION_ARCHETYPES[pos];
@@ -418,6 +429,7 @@ function genPlayer(pos, isRookie = false, tier = "depth") {
     xp: 0,
     skillPoints: 0,
     archetypeBuckets: createArchetypeBuckets(pos),
+    traits: generateContractTraits(),
     hiddenTraits: HIDDEN_TRAITS.filter(trait =>
       !["ChipOnShoulder","OffFieldBaggage","WorkoutWarrior"].includes(trait) && Math.random() < 0.1),
     injury: { type: null, weeksRemaining: 0, severity: "Healthy", playingThrough: false },
