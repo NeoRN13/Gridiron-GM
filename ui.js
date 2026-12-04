@@ -6,6 +6,8 @@ let statsScope = "TEAM"; // TEAM | LEAGUE
 let statsCat = "PASS";   // PASS | RUSH | REC | DEF | PEN
 let leagueView = "STANDINGS";
 let scheduleTeamId = null;
+let newGameTeamId = 31;
+let newSaveSlotId = 1;
 
 
 function switchTab(tab) {
@@ -46,15 +48,131 @@ function renderHeader() {
 }
 
 function render() {
-  if (!G) return;
-  renderHeader();
   const main = document.getElementById("appMain");
+  const header = document.getElementById("appHeader");
+  const nav = document.getElementById("appNav");
+  if (!G) {
+    header.style.display = "none";
+    nav.style.display = "none";
+    main.innerHTML = `<div class="card">Loading franchise saves…</div>`;
+    return getSaveSlots().then(slots => {
+      if (!G) main.innerHTML = viewTitleScreen(slots);
+    });
+  }
+  header.style.display = "";
+  nav.style.display = "";
+  renderHeader();
   if (currentTab === "hub") main.innerHTML = viewHub();
   else if (currentTab === "roster") main.innerHTML = viewRoster();
   else if (currentTab === "finances") main.innerHTML = viewFinances();
   else if (currentTab === "draft") main.innerHTML = viewDraft();
   else if (currentTab === "league") main.innerHTML = viewLeague();
   else if (currentTab === "stats") main.innerHTML = viewStats();
+}
+
+function viewTitleScreen(slots) {
+  const emptySlots = slots.filter(slot => !slot.game);
+  if (emptySlots.length && !emptySlots.some(slot => slot.id === newSaveSlotId)) newSaveSlotId = emptySlots[0].id;
+  const saveCards = slots.map(slot => {
+    if (!slot.game) {
+      return `<div class="save-slot"><div><b>Save Slot ${slot.id}</b><div class="sub-meta">Empty</div></div><span class="badge">Available</span></div>`;
+    }
+    const game = slot.game;
+    const team = game.teams[game.userTeamId];
+    const status = game.phase === "REGULAR" ? `Week ${game.week}` :
+      game.phase === "POSTSEASON" ? ["Wild Card", "Divisional", "Conference Championship", "League Championship"][game.playoffs.currentRound] :
+      "Offseason";
+    return `
+      <div class="save-slot">
+        <div>
+          <b>Save Slot ${slot.id} — ${team.city} ${team.name}</b>
+          <div class="sub-meta">${game.year} • ${status} • ${team.wins}-${team.losses}</div>
+        </div>
+        <div class="save-slot-actions">
+          <button class="sm success" onclick="loadSaveSlot(${slot.id})">Load</button>
+          <button class="sm danger" onclick="deleteSaveSlot(${slot.id})">Delete</button>
+        </div>
+      </div>`;
+  }).join("");
+  return `
+    <div class="title-screen">
+      <section class="title-hero">
+        <div class="title-mark">🏈</div>
+        <div class="title-kicker">Front Office • Franchise Mode</div>
+        <h1>GRIDIRON GM</h1>
+        <p>Build your franchise. Draft your future. Chase the championship.</p>
+      </section>
+      <section class="card">
+        <div class="card-header"><span>Start a New Franchise</span><span class="badge">${emptySlots.length}/${MAX_SAVE_SLOTS} slots free</span></div>
+        ${emptySlots.length ? `
+          <label class="sub-meta" for="newGameTeam">Choose your team</label>
+          <select id="newGameTeam" style="margin:5px 0 10px" onchange="newGameTeamId=Number(this.value)">
+            ${TEAMS_DATA.map((team, index) => `<option value="${index}" ${index === newGameTeamId ? "selected" : ""}>${team.city} ${team.name}</option>`).join("")}
+          </select>
+          <label class="sub-meta" for="newSaveSlot">Choose an empty save slot</label>
+          <select id="newSaveSlot" style="margin:5px 0 10px" onchange="newSaveSlotId=Number(this.value)">
+            ${emptySlots.map(slot => `<option value="${slot.id}" ${slot.id === newSaveSlotId ? "selected" : ""}>Save Slot ${slot.id}</option>`).join("")}
+          </select>
+          <button class="success" style="width:100%" onclick="startNewGameInSlot(newSaveSlotId,newGameTeamId)">Create Franchise</button>
+        ` : `<p style="color:var(--muted)">All save slots are full. Delete a save to create another franchise.</p>`}
+      </section>
+      <section class="card">
+        <div class="card-header"><span>Your Franchises</span><span class="badge">${MAX_SAVE_SLOTS} Save Slots</span></div>
+        ${saveCards}
+      </section>
+    </div>
+  `;
+}
+
+async function startNewGameInSlot(slotId, teamId) {
+  const slot = (await getSaveSlots()).find(savedSlot => savedSlot.id === slotId);
+  if (!slot || slot.game) { alert("Choose an empty save slot."); return; }
+  activeSaveSlotId = slotId;
+  await initNewLeague(teamId);
+  currentTab = "hub";
+  render();
+}
+
+async function loadSaveSlot(slotId) {
+  const slot = (await getSaveSlots()).find(savedSlot => savedSlot.id === slotId);
+  if (!slot || !slot.game) return;
+  activeSaveSlotId = slotId;
+  G = slot.game;
+  if (!Array.isArray(G.champions)) G.champions = [];
+  if (typeof G.playoffs === "undefined") G.playoffs = null;
+  if (!G.scheduleRulesVersion || G.scheduleRulesVersion < SCHEDULE_RULES_VERSION) {
+    const hasPlayedGames = G.schedule.some(week => week.some(game => game.played));
+    if (!hasPlayedGames) G.schedule = generateSchedule(G.teams);
+    G.scheduleRulesVersion = SCHEDULE_RULES_VERSION;
+  }
+  await saveGame();
+  currentTab = "hub";
+  render();
+}
+
+async function deleteSaveSlot(slotId) {
+  const slots = await getSaveSlots();
+  const slot = slots.find(savedSlot => savedSlot.id === slotId);
+  if (!slot || !slot.game) return;
+  const team = slot.game.teams[slot.game.userTeamId];
+  if (!confirm(`Delete Save Slot ${slotId} (${team.city} ${team.name})? This cannot be undone.`)) return;
+  await deleteSaveSlotData(slotId);
+  render();
+}
+
+async function returnToTitleScreen() {
+  await saveGame();
+  activeSaveSlotId = null;
+  G = null;
+  currentTab = "hub";
+  render();
+}
+
+async function resetCurrentSave() {
+  if (!confirm("Start this franchise over? Its current save will be replaced.")) return;
+  await initNewLeague(G.userTeamId);
+  currentTab = "hub";
+  render();
 }
 
 function viewHub() {
@@ -112,6 +230,7 @@ function viewHub() {
 
   return `
     ${nextMatchHtml}
+    <div class="card"><button class="secondary" style="width:100%" onclick="returnToTitleScreen()">Save & Return to Title Screen</button></div>
     <div class="card">
       <div class="card-header"><span>Team Snapshot</span><span>Active: ${activeCount}/53 • PS: ${psCount}/16</span></div>
       <div class="grid-3">
@@ -404,7 +523,7 @@ function viewLeague() {
         <span>32-Team Standings</span>
         <div>
           <button class="sm secondary" onclick="switchUserTeamModal()">Switch Team</button>
-          <button class="sm danger" onclick="localStorage.removeItem('gridiron_gm_save_v1');initNewLeague(G.userTeamId);render();">Reset</button>
+          <button class="sm danger" onclick="resetCurrentSave()">Reset</button>
 
         </div>
       </div>
@@ -549,18 +668,5 @@ function switchUserTeamModal() {
   `);
 }
 
-const savedRaw = localStorage.getItem("gridiron_gm_save_v1");
-if (savedRaw) {
-  G = JSON.parse(savedRaw);
-  if (!Array.isArray(G.champions)) G.champions = [];
-  if (typeof G.playoffs === "undefined") G.playoffs = null;
-  if (!G.scheduleRulesVersion || G.scheduleRulesVersion < SCHEDULE_RULES_VERSION) {
-    const hasPlayedGames = G.schedule.some(week => week.some(game => game.played));
-    if (!hasPlayedGames) G.schedule = generateSchedule(G.teams);
-    G.scheduleRulesVersion = SCHEDULE_RULES_VERSION;
-    saveGame();
-  }
-  render();
-}
-else { initNewLeague(31); render(); }
+render();
 
