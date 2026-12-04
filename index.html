@@ -4,11 +4,11 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
 <title>Gridiron GM: Front Office</title>
-<link rel="stylesheet" href="style.css" />
+<link rel="stylesheet" href="style.css?v=2" />
 </head>
 <body>
 
-<header>
+<header id="appHeader">
   <div>
     <div class="team-title" id="hdrTeamName">Loading...</div>
     <div class="sub-meta" id="hdrMeta">Year 2026 • Week 1</div>
@@ -21,7 +21,7 @@
 
 <main id="appMain"></main>
 
-<nav class="tab-bar">
+<nav class="tab-bar" id="appNav">
   <button class="tab-btn active" data-tab="hub" onclick="switchTab('hub')"><span>🏈</span>Hub</button>
   <button class="tab-btn" data-tab="roster" onclick="switchTab('roster')"><span>📋</span>Roster</button>
   <button class="tab-btn" data-tab="stats" onclick="switchTab('stats')"><span>📊</span>Stats</button>
@@ -82,8 +82,8 @@ window.addEventListener("unhandledrejection", function(event) {
 </script>
 
 
-<script src="data.js?v=10"></script>
+<script src="data.js?v=11"></script>
 <script src="sim.js?v=9"></script>
-<script src="ui.js?v=11"></script>
+<script src="ui.js?v=12"></script>
 </body>
 </html>

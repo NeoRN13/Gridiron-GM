@@ -24,5 +24,6 @@ jobs:
           node --check data.js
           node --check sim.js
           node --check ui.js
+          node --check tests/season.test.js
       - name: Test full season and playoffs
         run: node --test tests/season.test.js

@@ -88,3 +88,21 @@ select, input {
 }
 .highlight-flash { animation: flash 1.8s ease; }
 @keyframes flash { 0% { background: rgba(234,179,8,0.35); } 100% { background: transparent; } }
+
+.title-screen { max-width: 640px; margin: 4vh auto; display: grid; gap: 12px; }
+.title-hero {
+  background: linear-gradient(140deg, #075985, #1e293b 58%, #0f172a);
+  border: 1px solid var(--border); border-radius: 14px; padding: 22px 18px; text-align: center;
+}
+.title-mark { font-size: 34px; }
+.title-kicker { color: #bae6fd; font-size: 11px; font-weight: 800; letter-spacing: 0.16em; text-transform: uppercase; }
+.title-hero h1 { margin: 6px 0; font-size: 30px; letter-spacing: 0.06em; }
+.title-hero p { color: #dbeafe; margin: 0; }
+.save-slot { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--border); }
+.save-slot:last-child { border-bottom: none; }
+.save-slot-actions { display: flex; gap: 6px; flex-shrink: 0; }
+
+@media (max-width: 420px) {
+  .save-slot { align-items: flex-start; }
+  .title-hero h1 { font-size: 25px; }
+}

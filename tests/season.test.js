@@ -4,14 +4,58 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 
-function createGame() {
+function createIndexedDB() {
+  const records = new Map();
+  let hasStore = false;
+  const database = {
+    objectStoreNames: { contains() { return hasStore; } },
+    createObjectStore() { hasStore = true; },
+    transaction() {
+      const transaction = {};
+      transaction.objectStore = () => ({
+        getAll() {
+          const request = {};
+          queueMicrotask(() => {
+            request.result = [...records.values()];
+            if (request.onsuccess) request.onsuccess();
+          });
+          return request;
+        },
+        put(record) {
+          records.set(record.id, record);
+          queueMicrotask(() => { if (transaction.oncomplete) transaction.oncomplete(); });
+        },
+        delete(id) {
+          records.delete(id);
+          queueMicrotask(() => { if (transaction.oncomplete) transaction.oncomplete(); });
+        }
+      });
+      return transaction;
+    }
+  };
+  return {
+    open() {
+      const request = {};
+      queueMicrotask(() => {
+        request.result = database;
+        if (!hasStore && request.onupgradeneeded) request.onupgradeneeded();
+        if (request.onsuccess) request.onsuccess();
+      });
+      return request;
+    }
+  };
+}
+
+async function createGame(initializeGame = true) {
   const elements = new Map();
+  const storage = new Map();
   const getElementById = id => {
     if (!elements.has(id)) {
       elements.set(id, {
         textContent: "",
         innerHTML: "",
         className: "",
+        style: {},
         classList: { add() {}, remove() {}, toggle() {} }
       });
     }
@@ -19,26 +63,64 @@ function createGame() {
   };
   const context = vm.createContext({
     alert(message) { throw new Error(message); },
+    confirm() { return true; },
     document: {
       getElementById,
       querySelectorAll() { return []; }
     },
     localStorage: {
-      getItem() { return null; },
-      setItem() {},
-      removeItem() {}
-    }
+      getItem(key) { return storage.has(key) ? storage.get(key) : null; },
+      setItem(key, value) { storage.set(key, String(value)); },
+      removeItem(key) { storage.delete(key); }
+    },
+    indexedDB: createIndexedDB()
   });
   ["data.js", "sim.js", "ui.js"].forEach(file => {
     const source = fs.readFileSync(path.join(__dirname, "..", file), "utf8");
     vm.runInContext(source, context, { filename: file });
   });
-  vm.runInContext("initNewLeague(31); G.leagueBaseCap = 10000;", context);
+  context.testStorage = storage;
+  if (initializeGame) {
+    await vm.runInContext("activeSaveSlotId = 1; initNewLeague(31); G.leagueBaseCap = 10000;", context);
+    await vm.runInContext("saveWriteQueue", context);
+  } else {
+    await vm.runInContext("render()", context);
+  }
   return context;
 }
 
-test("full regular season advances through the NFL playoff bracket", () => {
-  const context = createGame();
+test("supports independent save slots and migrates an existing single save", async () => {
+  const context = await createGame(false);
+  const storage = context.testStorage;
+  const run = script => vm.runInContext(script, context);
+  const title = run('document.getElementById("appMain").innerHTML');
+  assert.match(title, /GRIDIRON GM/);
+  assert.match(title, /5 Save Slots/);
+
+  await run("startNewGameInSlot(1, 0)");
+  await run("G.week = 7; saveGame()");
+  await run("startNewGameInSlot(2, 1)");
+  await run("G.week = 12; saveGame()");
+  await run("returnToTitleScreen()");
+  const storedSlots = await run("getSaveSlots()");
+  assert.equal(storedSlots.filter(slot => slot.game).length, 2);
+
+  await run("loadSaveSlot(1)");
+  assert.equal(run("G.userTeamId"), 0);
+  assert.equal(run("G.week"), 7);
+  await run("loadSaveSlot(2)");
+  assert.equal(run("G.userTeamId"), 1);
+  assert.equal(run("G.week"), 12);
+
+  await run("deleteSaveSlotData(1); deleteSaveSlotData(2)");
+  storage.set("gridiron_gm_save_v1", JSON.stringify(storedSlots[0].game));
+  const migratedSlots = await run("getSaveSlots()");
+  assert.equal(migratedSlots[0].game.userTeamId, 0);
+  assert.equal(storage.has("gridiron_gm_save_v1"), false);
+});
+
+test("full regular season advances through the NFL playoff bracket", async () => {
+  const context = await createGame();
   const league = () => vm.runInContext("G", context);
   const schedule = league().schedule;
   const teamGameCounts = Array(32).fill(0);
@@ -124,4 +206,5 @@ test("full regular season advances through the NFL playoff bracket", () => {
   assert.deepEqual(Array.from(league().playoffs.rounds, round => round.length), [6, 4, 2, 1]);
   assert.ok(league().playoffs.rounds.flat().every(game => game.played));
   assert.match(vm.runInContext("viewPlayoffs()", context), /League Championship/);
+  await vm.runInContext("saveWriteQueue", context);
 });

@@ -35,10 +35,16 @@ const TEAMS_DATA = [
 
 const POS_TARGETS = { QB:3, RB:4, WR:6, TE:3, OL:9, DL:8, LB:7, CB:6, S:4, K:1, P:1, LS:1 };
 const SCHEDULE_RULES_VERSION = 3;
+const MAX_SAVE_SLOTS = 5;
+const SAVE_DATABASE_NAME = "gridiron_gm_saves";
+const SAVE_OBJECT_STORE = "franchises";
 const FIRST_NAMES = ["Jalen","Marcus","Devon","Trey","Caleb","Bryce","Drake","Derrick","Aidan","Micah","Justin","Tyreek","CeeDee","Puka","Amon-Ra","Brock","Sauce","Patrick","Lamar","Josh","Bijan","Jahmyr","Maxx","Nick","Fred","Roquan","Kyle","Trent","Penei","Creed","Zack","Quenton","Myles","TJ","Chris","Dexter","Jaire","Pat","Derek","Antoine","Jessie","Budda","Evan","Tyler","Jake","Cam","Cole","Sam","Will","Jordan","DeVonta","Garrett","Malik","Rome","Marvin","Joe","Tua","Dak","Jared","Baker"];
 const LAST_NAMES = ["Carter","Williams","Smith","Johnson","Brown","Jones","Davis","Miller","Wilson","Moore","Taylor","Anderson","Thomas","Jackson","White","Harris","Martin","Thompson","Garcia","Martinez","Robinson","Clark","Rodriguez","Lewis","Lee","Walker","Hall","Allen","Young","Hernandez","King","Wright","Lopez","Hill","Scott","Green","Adams","Baker","Gonzalez","Nelson","Mitchell","Perez","Roberts","Turner","Phillips","Campbell","Parker","Evans","Edwards","Collins","Stewart","Sanchez","Morris","Rogers","Reed","Cook","Morgan","Bell","Murphy","Bailey"];
 
 let G = null;
+let activeSaveSlotId = null;
+let saveDatabasePromise = null;
+let saveWriteQueue = Promise.resolve();
 const rand = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
 const pick = arr => arr[Math.floor(Math.random() * arr.length)];
 const round1 = n => Math.round(n * 10) / 10;
@@ -438,7 +444,7 @@ function initNewLeague(userTeamIdx = 31) {
     lastWeekLogs: [], draftClass: genDraftClass(2026), draftPickIdx: 0,
     news: ["2026 Season Ready! Manage your 53-man active roster, 16-man practice squad, cap rollover, and stadium revenue."]
   };
-  saveGame();
+  return saveGame();
 }
 
 function ensureStats(p) {
@@ -448,7 +454,80 @@ function ensureStats(p) {
   return p.stats;
 }
 
-function saveGame() { localStorage.setItem("gridiron_gm_save_v1", JSON.stringify(G)); }
+function openSaveDatabase() {
+  if (!saveDatabasePromise) {
+    saveDatabasePromise = new Promise((resolve, reject) => {
+      const request = indexedDB.open(SAVE_DATABASE_NAME, 1);
+      request.onupgradeneeded = () => {
+        const database = request.result;
+        if (!database.objectStoreNames.contains(SAVE_OBJECT_STORE)) {
+          database.createObjectStore(SAVE_OBJECT_STORE, { keyPath: "id" });
+        }
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error || new Error("Unable to open the franchise save database."));
+      request.onblocked = () => reject(new Error("Franchise save database upgrade is blocked by another open tab."));
+    });
+  }
+  return saveDatabasePromise;
+}
+
+function readSaveRecords(database) {
+  return new Promise((resolve, reject) => {
+    const request = database.transaction(SAVE_OBJECT_STORE, "readonly").objectStore(SAVE_OBJECT_STORE).getAll();
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error("Unable to read franchise saves."));
+  });
+}
+
+function putSaveSlot(slotId, game) {
+  return openSaveDatabase().then(database => new Promise((resolve, reject) => {
+    const transaction = database.transaction(SAVE_OBJECT_STORE, "readwrite");
+    transaction.objectStore(SAVE_OBJECT_STORE).put({ id: slotId, game });
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = () => reject(transaction.error || new Error(`Unable to save franchise slot ${slotId}.`));
+    transaction.onabort = () => reject(transaction.error || new Error(`Saving franchise slot ${slotId} was aborted.`));
+  }));
+}
+
+function getSaveSlots() {
+  return openSaveDatabase().then(database => readSaveRecords(database)).then(records => {
+    const slots = Array.from({ length: MAX_SAVE_SLOTS }, (_, index) => {
+      const savedSlot = records.find(record => record.id === index + 1);
+      return { id: index + 1, game: savedSlot ? savedSlot.game : null };
+    });
+    const legacySave = localStorage.getItem("gridiron_gm_save_v1");
+    if (!legacySave) return slots;
+    if (slots[0].game) {
+      localStorage.removeItem("gridiron_gm_save_v1");
+      return slots;
+    }
+    const legacyGame = JSON.parse(legacySave);
+    return putSaveSlot(1, legacyGame).then(() => {
+      localStorage.removeItem("gridiron_gm_save_v1");
+      slots[0].game = legacyGame;
+      return slots;
+    });
+  });
+}
+
+function deleteSaveSlotData(slotId) {
+  return openSaveDatabase().then(database => new Promise((resolve, reject) => {
+    const transaction = database.transaction(SAVE_OBJECT_STORE, "readwrite");
+    transaction.objectStore(SAVE_OBJECT_STORE).delete(slotId);
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = () => reject(transaction.error || new Error(`Unable to delete franchise slot ${slotId}.`));
+    transaction.onabort = () => reject(transaction.error || new Error(`Deleting franchise slot ${slotId} was aborted.`));
+  }));
+}
+
+function saveGame() {
+  if (activeSaveSlotId === null) throw new Error("Select a save slot before saving the game.");
+  const snapshot = JSON.parse(JSON.stringify(G));
+  const write = saveWriteQueue.then(() => putSaveSlot(activeSaveSlotId, snapshot));
+  saveWriteQueue = write.then(() => undefined, () => undefined);
+  return write;
+}
 
 function getTeamCapInfo(team) {
   const effectiveCap = round1(G.leagueBaseCap + team.rolloverCap);
