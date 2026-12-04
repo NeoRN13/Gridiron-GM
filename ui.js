@@ -42,11 +42,19 @@ function renderHeader() {
     ? getProjectedTeamCapSpace(t)
     : getTeamCapInfo(t).space;
   const playoffRounds = ["Wild Card", "Divisional", "Conference Championship", "League Championship"];
+  const offseasonLabels = {
+    RESIGNING: "February — Re-signing Window",
+    FREE_AGENCY: "March — Free Agency",
+    DRAFT: "April — NFL Draft",
+    FINAL_ROSTER: "Summer — Final Roster Period"
+  };
   const seasonStatus = G.phase === "REGULAR" ? `Week ${G.week}` :
     G.phase === "POSTSEASON" ? playoffRounds[G.playoffs.currentRound] :
-    G.phase === "CONTRACT_DECISIONS" ? "Expiring Contracts" : "Offseason";
+    G.phase === "CONTRACT_DECISIONS" ? offseasonLabels.RESIGNING :
+    offseasonLabels[G.offseasonStage] || "Offseason";
+  const seasonYear = G.phase === "CONTRACT_DECISIONS" || G.phase === "OFFSEASON" ? G.year + 1 : G.year;
   document.getElementById("hdrTeamName").textContent = `${t.city} ${t.name} (${t.wins}-${t.losses})`;
-  document.getElementById("hdrMeta").textContent = `${G.year} • ${seasonStatus} • Cash ${fmtM(t.cash)}`;
+  document.getElementById("hdrMeta").textContent = `${seasonYear} • ${seasonStatus} • Cash ${fmtM(t.cash)}`;
   const capEl = document.getElementById("hdrCapSpace");
   capEl.textContent = fmtM(capSpace);
   capEl.className = "cap-val " + (capSpace < 0 ? "cap-neg" : "");
@@ -63,9 +71,6 @@ function render() {
     return getSaveSlots().then(slots => {
       if (!G) main.innerHTML = viewTitleScreen(slots);
     });
-  }
-  if (G.phase === "CONTRACT_DECISIONS" && (G.pendingContractDecisions || []).length) {
-    currentTab = "free-agents";
   }
   document.querySelectorAll(".tab-btn").forEach(button => {
     button.classList.toggle("active", button.dataset.tab === currentTab);
@@ -96,15 +101,22 @@ function viewTitleScreen(slots) {
     }
     const game = slot.game;
     const team = game.teams[game.userTeamId];
+    const offseasonLabels = {
+      RESIGNING: "February — Re-signing",
+      FREE_AGENCY: "March — Free Agency",
+      DRAFT: "April — Draft",
+      FINAL_ROSTER: "Summer — Final Roster"
+    };
     const status = game.phase === "REGULAR" ? `Week ${game.week}` :
       game.phase === "POSTSEASON" ? ["Wild Card", "Divisional", "Conference Championship", "League Championship"][game.playoffs.currentRound] :
-      game.phase === "CONTRACT_DECISIONS" ? "Expiring Contracts" :
-      "Offseason";
+      game.phase === "CONTRACT_DECISIONS" ? offseasonLabels.RESIGNING :
+      offseasonLabels[game.offseasonStage] || "Offseason";
+    const seasonYear = game.phase === "CONTRACT_DECISIONS" || game.phase === "OFFSEASON" ? game.year + 1 : game.year;
     return `
       <div class="save-slot">
         <div>
           <b>Save Slot ${slot.id} — ${team.city} ${team.name}</b>
-          <div class="sub-meta">${game.year} • ${status} • ${team.wins}-${team.losses}</div>
+          <div class="sub-meta">${seasonYear} • ${status} • ${team.wins}-${team.losses}</div>
         </div>
         <div class="save-slot-actions">
           <button class="sm success" onclick="loadSaveSlot(${slot.id})">Load</button>
@@ -160,6 +172,14 @@ async function loadSaveSlot(slotId) {
   if (!Array.isArray(G.freeAgents)) G.freeAgents = [];
   if (!Array.isArray(G.pendingContractDecisions)) G.pendingContractDecisions = [];
   if (typeof G.playoffs === "undefined") G.playoffs = null;
+  if (!G.offseasonStage && G.phase === "CONTRACT_DECISIONS") {
+    G.offseasonStage = "RESIGNING";
+    G.draftClass = genDraftClass(G.year + 1);
+    G.draftPickIdx = 0;
+  } else if (!G.offseasonStage && G.phase === "OFFSEASON") {
+    G.offseasonStage = "DRAFT";
+  }
+  if (!Array.isArray(G.draftClass)) G.draftClass = genDraftClass(G.year + 1);
   [...G.teams.flatMap(team => team.roster), ...G.freeAgents].forEach(player => {
     ensureStats(player);
     if (!player.careerStats) {
@@ -267,15 +287,30 @@ function viewHub() {
   } else if (G.phase === "CONTRACT_DECISIONS") {
     nextMatchHtml = `
       <div class="card">
-        <div class="card-header"><span>Expiring Contract Decisions</span><span class="badge">${G.pendingContractDecisions.length} remaining</span></div>
-        <p style="color:var(--muted);margin-top:0">Review each expiring player and either negotiate a new deal or release them to free agency. The offseason market opens after you decide.</p>
+        <div class="card-header"><span>February — Re-signing Window</span><span class="badge">${G.pendingContractDecisions.length} undecided</span></div>
+        <p style="color:var(--muted);margin-top:0">Negotiate with expiring players, manage your roster, or scout prospects. You can advance at any time; undecided players automatically enter free agency when the new league year opens.</p>
         <button style="width:100%" onclick="switchTab('free-agents')">Review Expiring Players</button>
+        <button class="success" style="width:100%;margin-top:8px" onclick="advanceOffseasonStage()">Open Free Agency — March</button>
+      </div>`;
+  } else if (G.phase === "OFFSEASON" && G.offseasonStage === "FREE_AGENCY") {
+    nextMatchHtml = `
+      <div class="card">
+        <div class="card-header"><span>March — Free Agency</span><span class="badge">${(G.freeAgents || []).length} available</span></div>
+        <p style="color:var(--muted);margin-top:0">The new league year is open. Sign free agents, manage the roster, and continue scouting before draft weekend.</p>
+        <button class="success" style="width:100%" onclick="advanceOffseasonStage()">Advance to the April Draft</button>
+      </div>`;
+  } else if (G.phase === "OFFSEASON" && G.offseasonStage === "DRAFT") {
+    nextMatchHtml = `
+      <div class="card">
+        <div class="card-header"><span>April — NFL Draft</span><span class="badge">${G.draftClass.length} prospects</span></div>
+        <p style="color:var(--muted);margin-top:0">Draft prospects from the Draft tab. You can continue signing free agents after the draft during the final roster period.</p>
+        <button class="success" style="width:100%" onclick="advanceOffseasonStage()">Finish Draft Weekend</button>
       </div>`;
   } else {
     nextMatchHtml = `
       <div class="card">
-        <div class="card-header"><span>Offseason Hub</span><span class="badge">${G.year + 1} Prep</span></div>
-        <p style="color:var(--muted);margin-top:0">Season complete! Cap rollover applied. Re-sign players or negotiate with free agents, scout and draft rookies, or upgrade facilities before advancing.</p>
+        <div class="card-header"><span>Summer — Final Roster Period</span><span class="badge">${G.year + 1} Prep</span></div>
+        <p style="color:var(--muted);margin-top:0">Make final roster and free-agent moves, review finances, and prepare for the regular season.</p>
         <button style="width:100%" onclick="startNextRegularSeason()">Advance to ${G.year + 1} Week 1</button>
       </div>`;
   }
@@ -370,10 +405,10 @@ function viewFreeAgents() {
   const offSeason = G.phase === "OFFSEASON";
   return `
     <div class="card">
-      <div class="card-header"><span>${G.year} Free Agent Market</span><span class="badge">${(G.freeAgents || []).length} available</span></div>
+      <div class="card-header"><span>${offSeason ? G.year + 1 : G.year} Free Agent Market</span><span class="badge">${(G.freeAgents || []).length} available</span></div>
       <p class="sub-meta">${offSeason
         ? "Players with expired contracts are available to re-sign or sign. Offers are evaluated against market value, team fit, and each player's priorities."
-        : "Negotiations open after the League Championship, when expiring contracts enter the market."}</p>
+        : "Free agency opens in March with the new league year. Use the Contracts tab to review expiring players during the February re-signing window."}</p>
       ${offSeason ? `
         <select style="margin-bottom:8px" onchange="freeAgentPosFilter=this.value;render()">
           ${positions.map(pos => `<option value="${pos}" ${freeAgentPosFilter===pos?"selected":""}>Position: ${pos}</option>`).join("")}
@@ -382,7 +417,8 @@ function viewFreeAgents() {
           const ask = getPlayerAskingTerms(player);
           const preferences = getPlayerPreferences(player);
           const preferenceLabels = [
-            ["winning", "Winning"], ["role", "Playing time"], ["market", "Market size"], ["loyalty", "Loyalty"]
+            ["winning", "Winning"], ["role", "Playing time"], ["market", "Market size"],
+            ["loyalty", "Loyalty"], ["basePay", "Contract structure"]
           ].sort((a, b) => preferences[b[0]] - preferences[a[0]]);
           const isResigning = player.previousTeamId === G.userTeamId;
           return `
@@ -412,15 +448,15 @@ function viewContractDecisions() {
     <div class="card">
       <div class="card-header">
         <span>${G.year} Expiring Contracts</span>
-        <span class="badge">${expiringPlayers.length} decisions left</span>
+        <span class="badge">${expiringPlayers.length} undecided</span>
       </div>
-      <p class="sub-meta">Before free agency opens, decide whether to negotiate a new contract with each player or release them to the market.</p>
+      <p class="sub-meta">This February window is for negotiating with expiring players. Resolve contracts now or leave them undecided; unsigned players enter free agency automatically in March.</p>
       <div class="row"><span>Projected next-year cap space</span><b>${fmtM(getProjectedTeamCapSpace(team))}</b></div>
     </div>
-    ${expiringPlayers.map(player => {
+    ${expiringPlayers.length ? expiringPlayers.map(player => {
       const preferences = getPlayerPreferences(player);
       const topPriority = Object.keys(preferences).sort((a, b) => preferences[b] - preferences[a])[0];
-      const preferenceNames = { winning: "Winning", role: "Playing time", market: "Market size", loyalty: "Loyalty" };
+      const preferenceNames = { winning: "Winning", role: "Playing time", market: "Market size", loyalty: "Loyalty", basePay: "Contract structure" };
       const currentCapHit = player.squad === "PS"
         ? 0.3
         : player.contract.baseSalary + player.contract.proratedBonus;
@@ -446,7 +482,11 @@ function viewContractDecisions() {
             <button class="danger" onclick="confirmReleaseExpiringPlayer('${player.id}')">Release to Free Agency</button>
           </div>
         </div>`;
-    }).join("")}
+    }).join("") : `<div class="card"><p class="sub-meta">No players are awaiting a re-signing decision. You can continue managing the franchise or open free agency when ready.</p></div>`}
+    <div class="card">
+      <p class="sub-meta">You do not need to resolve every contract here. Any player still unsigned when the March league year opens will automatically enter free agency.</p>
+      <button class="success" style="width:100%" onclick="advanceOffseasonStage()">Open Free Agency — March</button>
+    </div>
   `;
 }
 
@@ -713,6 +753,9 @@ function viewFinances() {
 }
 
 function scoutProspect(id) {
+  const scoutingOpen = G.phase === "CONTRACT_DECISIONS" ||
+    (G.phase === "OFFSEASON" && ["FREE_AGENCY", "DRAFT"].includes(G.offseasonStage));
+  if (!scoutingOpen) return;
   const t = G.teams[G.userTeamId];
   const p = G.draftClass.find(x => x.id === id);
   if (!p || p.scouted) return;
@@ -723,7 +766,9 @@ function scoutProspect(id) {
 }
 
 function draftProspect(id) {
-  if (G.phase !== "OFFSEASON") { alert("Finish the playoffs to enter the Offseason Draft!"); return; }
+  if (G.phase !== "OFFSEASON" || G.offseasonStage !== "DRAFT") {
+    alert("The draft opens in April after free agency."); return;
+  }
   const t = G.teams[G.userTeamId];
   if (t.roster.filter(x => x.squad === "ACTIVE").length >= 53) {
     alert("Your 53-man active roster is full! Cut or demote a player first."); return;
@@ -742,17 +787,23 @@ function viewDraft() {
   const scoutAcc = 8 - t.staff.scouting.level;
   const positions = ["ALL","QB","RB","WR","TE","OL","DL","LB","CB","S"];
   const list = G.draftClass.filter(p => draftPosFilter === "ALL" || p.pos === draftPosFilter).slice(0, 60);
+  const scoutingOpen = G.phase === "CONTRACT_DECISIONS" ||
+    (G.phase === "OFFSEASON" && ["FREE_AGENCY", "DRAFT"].includes(G.offseasonStage));
+  const draftOpen = G.phase === "OFFSEASON" && G.offseasonStage === "DRAFT";
 
   return `
     <div class="card">
       <div class="card-header">
-        <span>${G.year} Combine & Draft Board</span>
+        <span>${G.year + 1} Combine & Draft Board</span>
         <span class="badge">Scouting Lvl ${t.staff.scouting.level}</span>
       </div>
+      ${!scoutingOpen
+        ? `<p class="sub-meta">${G.phase === "OFFSEASON" ? "Draft weekend has concluded." : "Draft scouting opens during the February re-signing window."}</p>`
+        : !draftOpen ? `<p class="sub-meta">Scouting is open. Draft selections begin in April after free agency.</p>` : ""}
       <select style="margin-bottom:8px" onchange="draftPosFilter=this.value;render()">
         ${positions.map(pos => `<option value="${pos}" ${draftPosFilter===pos?"selected":""}>Position: ${pos}</option>`).join("")}
       </select>
-      ${list.map((p, i) => {
+      ${scoutingOpen ? list.map((p, i) => {
         const estOvr = p.scouted ? p.ovr : `${Math.max(50, p.ovr - scoutAcc)}-${Math.min(99, p.ovr + scoutAcc)}`;
         const estPot = p.scouted ? p.pot : `${Math.max(55, p.pot - scoutAcc)}-${Math.min(99, p.pot + scoutAcc)}`;
         return `
@@ -763,11 +814,11 @@ function viewDraft() {
               <div class="sub-meta">OVR: <b>${estOvr}</b> • POT: <b>${estPot}</b></div>
             </div>
             <div style="display:flex;flex-direction:column;gap:4px">
-              ${!p.scouted ? `<button class="sm secondary" onclick="scoutProspect('${p.id}')">Scout ($0.5M)</button>` : `<span class="badge ovr">Scouted</span>`}
-              ${G.phase === "OFFSEASON" ? `<button class="sm success" onclick="draftProspect('${p.id}')">Draft</button>` : ""}
+              ${scoutingOpen && !p.scouted ? `<button class="sm secondary" onclick="scoutProspect('${p.id}')">Scout ($0.5M)</button>` : p.scouted ? `<span class="badge ovr">Scouted</span>` : ""}
+              ${draftOpen ? `<button class="sm success" onclick="draftProspect('${p.id}')">Draft</button>` : ""}
             </div>
           </div>`;
-      }).join("")}
+      }).join("") : ""}
     </div>
   `;
 }
