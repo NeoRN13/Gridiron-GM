@@ -469,6 +469,7 @@ function viewHub() {
 
   return `
     ${nextMatchHtml}
+    ${G.progressionReport ? `<div class="card"><button class="secondary" style="width:100%" onclick="openProgressionReport()">Offseason Progression &amp; Retirement Report</button></div>` : ""}
     <div class="card"><button class="secondary" style="width:100%" onclick="returnToTitleScreen()">Save & Return to Title Screen</button></div>
     <div class="card">
       <div class="card-header"><span>Team Snapshot</span><span>Active: ${activeCount}/53 • PS: ${psCount}/16${rookieCount ? ` • Rookies: ${rookieCount}` : ""}</span></div>
@@ -487,6 +488,27 @@ function viewHub() {
       ${G.news.slice(0,4).map(n => `<div class="row" style="font-size:12px">${escapeGmText(n)}</div>`).join("")}
     </div>
   `;
+}
+
+function openProgressionReport(tab = "team") {
+  const report = G.progressionReport;
+  if (!report) return;
+  const entries = tab === "retirements" ? report.retirements :
+    tab === "league" ? report.players : report.players.filter(entry => entry.teamId === G.userTeamId);
+  const rows = entries.map(entry => {
+    const movers = entry.movers.map(item => `${escapeGmText(item.attribute)} ${item.change > 0 ? "+" : ""}${item.change}`).join(", ");
+    const notes = [...entry.tags, ...entry.traitChanges].map(escapeGmText).join(" · ");
+    const team = G.teams.find(candidate => candidate.id === entry.teamId);
+    return `<div class="row"><div><b>${escapeGmText(entry.name)}</b> (${escapeGmText(entry.pos)}${team ? `, ${escapeGmText(team.city)} ${escapeGmText(team.name)}` : ""})<div class="sub-meta">${movers || "No attribute changes"}${notes ? ` · ${notes}` : ""}</div></div><span class="badge">${entry.before} → ${entry.after} (${entry.after - entry.before >= 0 ? "+" : ""}${entry.after - entry.before}) · Effective ${entry.effectiveOvr}</span></div>`;
+  }).join("");
+  openModal(`<h3>${report.year} Offseason Progression &amp; Retirement Report</h3>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <button onclick="openProgressionReport('team')">Your Team</button>
+      <button onclick="openProgressionReport('league')">League Progression</button>
+      <button onclick="openProgressionReport('retirements')">League Retirements</button>
+    </div>
+    ${rows || "<p>No players to show.</p>"}
+    <button class="secondary" onclick="closeModal()">Close</button>`);
 }
 
 function viewRoster() {
@@ -535,6 +557,7 @@ function viewRoster() {
             <div style="text-align:right">
               <span class="badge ovr">${p.ovr}</span>
               <span class="badge pot">${p.pot}</span>
+              ${getEffectiveOvr(p) !== p.ovr ? `<div class="sub-meta">Effective ${getEffectiveOvr(p)}</div>` : ""}
             </div>
           </div>`;
       }).join("")}
@@ -1431,6 +1454,8 @@ function openPlayerModal(playerId) {
       <div class="stat-box"><div class="stat-lbl">Age</div><div class="stat-num">${p.age}</div></div>
       <div class="stat-box"><div class="stat-lbl">Penalties</div><div class="stat-num">${p.stats.penalties} (${p.stats.penYds}y)</div></div>
     </div>
+    ${getEffectiveOvr(p) !== p.ovr ? `<p>Effective OVR this season: ${getEffectiveOvr(p)} (base ${p.ovr})</p>` : ""}
+    ${p.traits && p.traits.length ? `<p>Traits: ${p.traits.map(escapeGmText).join(", ")}</p>` : ""}
     <div class="card" style="background:var(--card-alt)">
       <div class="row"><span>Years Remaining</span><b>${p.contract.yearsLeft} yrs</b></div>
       <div class="row"><span>Base Salary</span><b>${fmtM(p.contract.baseSalary)}</b></div>

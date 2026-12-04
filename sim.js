@@ -366,6 +366,206 @@ function getSeasonDevelopmentGain(player, team) {
   return Math.round(growth * (player.hiddenTraits && player.hiddenTraits.includes("ChipOnShoulder") ? 1.5 : 1));
 }
 
+const PROGRESSION_ATTRIBUTES = ["speed", "acceleration", "agility", "strength", "technique", "awareness"];
+const PROGRESSION_PHYSICAL = ["speed", "acceleration", "agility", "strength"];
+
+function progressionClamp(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}
+
+function getPlayerPotential(player) {
+  return progressionClamp(Number.isFinite(player.truePotential) ? player.truePotential :
+    Number.isFinite(player.pot) ? player.pot : 99, 40, 99);
+}
+
+function getEffectiveOvr(player) {
+  return progressionClamp(player.ovr + (player.effectiveOVRModifier || 0), 40, getPlayerPotential(player));
+}
+
+function ensureProgressionAttributes(player) {
+  if (!player.motivationArchetype) player.motivationArchetype = generateMotivationArchetype();
+  if (!Array.isArray(player.traits)) player.traits = [];
+  if (!player.progressionBaseline) {
+    PROGRESSION_ATTRIBUTES.forEach(key => {
+      if (!Number.isFinite(player[key])) player[key] = player.ovr;
+    });
+    player.progressionBaseline = {
+      ovr: progressionClamp(player.ovr, 40, getPlayerPotential(player)),
+      attributes: Object.fromEntries(PROGRESSION_ATTRIBUTES.map(key => [key, player[key]]))
+    };
+  }
+}
+
+function calculateProgressionOvr(player) {
+  const baseline = player.progressionBaseline;
+  const movement = PROGRESSION_ATTRIBUTES.reduce((total, key) =>
+    total + player[key] - baseline.attributes[key], 0) / PROGRESSION_ATTRIBUTES.length;
+  return progressionClamp(Math.round(baseline.ovr + movement), 40, getPlayerPotential(player));
+}
+
+function getProgressionCoach(team, pos) {
+  if (!team || !team.staff) return 60;
+  const role = ["QB", "RB", "WR", "TE", "OL"].includes(pos) ? "oc" :
+    ["DL", "EDGE", "LB", "CB", "S"].includes(pos) ? "dc" : "stCoord";
+  return team.staff[role] ? team.staff[role].rating : 60;
+}
+
+// Games played and depth rank are available; the simulation does not track snaps.
+function getProgressionPlayingTime(player, team) {
+  if (!team || player.squad !== "ACTIVE") return 0;
+  const games = Math.max(1, Math.min(17, team.wins + team.losses || 17));
+  const participation = progressionClamp((ensureStats(player).games || 0) / games, 0, 1);
+  const peers = team.roster.filter(p => p.squad === "ACTIVE" && p.pos === player.pos)
+    .sort((a, b) => b.ovr - a.ovr);
+  const starterSlots = { QB:1, RB:1, WR:3, TE:1, OL:5, DL:4, EDGE:2, LB:3, CB:2, S:2, K:1, P:1, LS:1 };
+  const rank = peers.indexOf(player);
+  const depth = rank < (starterSlots[player.pos] || 1) ? 1 : 0.45;
+  return participation * depth;
+}
+
+function hasProgressionMentor(player, team) {
+  return Boolean(team && team.roster.some(other => other !== player && other.pos === player.pos &&
+    Array.isArray(other.traits) && other.traits.includes("Mentor")));
+}
+
+function progressionPerformance(player) {
+  const s = ensureStats(player);
+  if (player.pos === "QB") return s.passYds + s.passTD * 20 - s.ints * 20;
+  if (player.pos === "RB") return s.rushYds + s.recYds + (s.rushTD + s.recTD) * 20;
+  if (["WR", "TE"].includes(player.pos)) return s.recYds + s.recTD * 20;
+  if (["DL", "EDGE", "LB", "CB", "S"].includes(player.pos))
+    return s.tackles + s.sacks * 8 + s.defInts * 15;
+  return s.games;
+}
+
+function addProgressionTrait(player, trait, changes) {
+  if (player.traits.includes(trait) || player.traits.length >= 4) return;
+  player.traits.push(trait);
+  changes.push(`+${trait}`);
+}
+
+function progressionDeclineAge(pos) {
+  if (pos === "RB") return 27;
+  if (["WR", "CB", "S", "EDGE", "LB"].includes(pos)) return 29;
+  if (["OL", "DL", "TE"].includes(pos)) return 31;
+  return 34;
+}
+
+function isTopTenExtension(player, contract) {
+  const apy = contract.baseSalary + contract.proratedBonus;
+  const higher = G.teams.flatMap(team => team.roster).filter(peer => peer.id !== player.id &&
+    peer.pos === player.pos && peer.squad === "ACTIVE" && peer.contract &&
+    peer.contract.baseSalary + peer.contract.proratedBonus > apy).length;
+  return higher < 10;
+}
+
+function runPlayerProgression(player, team, year, topPerformers, random = Math.random, mentorAvailable = null) {
+  ensureProgressionAttributes(player);
+  const before = player.ovr;
+  const beforeEffective = getEffectiveOvr(player);
+  const beforeAttributes = Object.fromEntries(PROGRESSION_ATTRIBUTES.map(key => [key, player[key]]));
+  const tags = [], traitChanges = [];
+  const shield = player.eliteLongevityShield || before >= 92 ||
+    (player.allProHonors || 0) >= 2 || (player.proBowlHonors || 0) >= 4;
+  if (shield) { player.eliteLongevityShield = true; tags.push("Hall-of-Fame Longevity"); }
+  const coach = getProgressionCoach(team, player.pos);
+  const mentor = player.age <= 24 && (mentorAvailable === null
+    ? hasProgressionMentor(player, team) : mentorAvailable);
+  const share = getProgressionPlayingTime(player, team);
+  const top = topPerformers.has(player.id);
+  const timeScale = share >= 0.70 ? (top ? 1.25 : 1) : share >= 0.30 ? 0.65 :
+    coach >= 85 || mentor ? 0.5 : 0.25;
+  const coachScale = progressionClamp(1 + (coach - 75) / 100, 0.75, 1.25);
+  const traitScale = player.draftYear && year <= player.draftYear ? 1 :
+    (player.hiddenTraits || []).some(trait => ["ChipOnShoulder", "WorkEthic"].includes(trait)) ? 1.2 : 1;
+  const growth = progressionClamp((getPlayerPotential(player) - before) / 5, 0, 4) *
+    timeScale * coachScale * traitScale * (mentor ? 1.15 : 1);
+  if (player.age <= 28 && !(player.suspensionYear === year &&
+      (player.hiddenTraits || []).includes("OffFieldBaggage"))) {
+    const physicalGrowth = player.age <= 25 ? growth : 0;
+    PROGRESSION_PHYSICAL.forEach(key => { player[key] += physicalGrowth; });
+    player.technique += growth;
+    player.awareness += growth;
+  } else if (player.age <= (player.pos === "QB" ? 32 : 29) && top) {
+    player.awareness += 1;
+  }
+  const declineAge = progressionDeclineAge(player.pos) + (shield ? 3 : 0);
+  if (player.age >= declineAge) {
+    const rate = player.pos === "RB" ? (player.age > 30 ? 3.5 : 2.5) : 1.5;
+    const decline = rate * (shield ? 0.5 : 1);
+    const keys = ["OL", "DL", "TE"].includes(player.pos) ? ["strength", "agility", "technique"] :
+      ["QB", "K", "P"].includes(player.pos) ? ["strength", "speed", "agility"] :
+        ["speed", "acceleration", "agility"];
+    keys.forEach(key => { player[key] -= decline; });
+    player.ageSpeedLoss = (player.ageSpeedLoss || 0) + (keys.includes("speed") ? decline : 0);
+  }
+  const injury = player.injury || {};
+  const injuryKey = injury.id || injury.type;
+  const returnedFromMajorInjury = /ACL|Achilles|Patellar/i.test(injury.type || "") &&
+    !(injury.weeksRemaining > 0);
+  if (returnedFromMajorInjury &&
+      player.lastProgressionInjury !== injuryKey && random() < (player.age >= 29 ? 0.5 : 0.25)) {
+    const loss = 2 + Math.floor(random() * 3);
+    ["speed", "acceleration", "agility"].forEach(key => { player[key] -= loss; });
+    tags.push("Major Injury Recovery");
+  }
+  if (returnedFromMajorInjury) player.lastProgressionInjury = injuryKey;
+  else if (!injury.type) delete player.lastProgressionInjury;
+
+  player.effectiveOVRModifier = 0;
+  const isPostPaydayReboundYear = player.postPaydaySeason === year;
+  if (isPostPaydayReboundYear) {
+    if (random() < 0.65) {
+      const rebound = 3 + Math.floor(random() * 2);
+      player.effectiveOVRModifier = rebound;
+      tags.push("Post-Payday Rebound");
+    }
+    delete player.postPaydaySeason;
+  } else if (player.motivationArchetype === "Resilient Veteran" && player.age >= 30 &&
+      (player.previousSeasonOvrDrop || 0) >= 3 && random() < 0.60) {
+    player.effectiveOVRModifier = 2 + Math.floor(random() * 3);
+    tags.push("Veteran Conditioning Rebound");
+  }
+  if (player.pendingTopExtension && player.motivationArchetype === "Contract-Year Climber") {
+    player.effectiveOVRModifier = -(3 + Math.floor(random() * 3));
+    player.postPaydaySeason = year + 1;
+    tags.push("Post-Extension Slump");
+  } else if (!isPostPaydayReboundYear && player.motivationArchetype === "Contract-Year Climber" &&
+      player.contract && player.contract.yearsLeft === 1) {
+    player.effectiveOVRModifier = 2 + Math.floor(random() * 3);
+    tags.push("Contract-Year Surge");
+  }
+  if (player.pendingHighGuarantee && player.motivationArchetype === "Complacent" &&
+      !(team && team.staff && team.staff.hc && team.staff.hc.rating >= 85) && random() < 0.40) {
+    const loss = 2 + Math.floor(random() * 2);
+    PROGRESSION_ATTRIBUTES.forEach(key => { player[key] -= loss; });
+    tags.push("Post-Contract Coasting");
+  }
+  delete player.pendingTopExtension;
+  delete player.pendingHighGuarantee;
+  PROGRESSION_ATTRIBUTES.forEach(key => { player[key] = progressionClamp(player[key], 40, 99); });
+  player.ovr = calculateProgressionOvr(player);
+  player.previousSeasonOvrDrop = Math.max(0, beforeEffective - getEffectiveOvr(player));
+
+  if (player.age < 26 && (top || (player.allProHonors || 0) > 0) && random() < 0.25) {
+    const choices = ["Clutch", "Playmaker"];
+    if (player.awareness >= 80) choices.push("Captain");
+    addProgressionTrait(player, choices[Math.floor(random() * choices.length)], traitChanges);
+  }
+  if (player.age >= 30 && player.awareness >= 82) addProgressionTrait(player, "Mentor", traitChanges);
+  const missed = (player.injuryGamesMissed || 0) >= 6;
+  if (missed && player.missedSixGamesLastYear === year - 1) addProgressionTrait(player, "Injury Prone", traitChanges);
+  if (missed) player.missedSixGamesLastYear = year;
+  if ((player.ageSpeedLoss || 0) >= 4) addProgressionTrait(player, "Step Slow", traitChanges);
+  player.injuryGamesMissed = 0;
+  const movers = PROGRESSION_ATTRIBUTES.map(key => ({
+    attribute: key, change: Math.round((player[key] - beforeAttributes[key]) * 10) / 10
+  })).filter(item => item.change !== 0).sort((a, b) => Math.abs(b.change) - Math.abs(a.change)).slice(0, 3);
+  const retired = player.age >= (["QB", "K", "P"].includes(player.pos) ? 36 : 33) && player.ovr < 68;
+  return { playerId: player.id, name: player.name, pos: player.pos, teamId: team ? team.id : null,
+    before, after: player.ovr, effectiveOvr: getEffectiveOvr(player), movers, tags, traitChanges, retired };
+}
+
 function generateWeeklyScoutBuzz(week) {
   if (!G.draftClass || !G.scoutingReports) return;
   G.teams.forEach(team => {
@@ -405,10 +605,10 @@ function progressProspectScouting(team, prospect, report) {
 }
 
 function getTeamUnitRatings(team) {
-  const active = team.roster.filter(p => p.squad === "ACTIVE" && !p.suspensionGames);
+  const active = team.roster.filter(p => p.squad === "ACTIVE" && isPlayerAvailable(p));
   const topAvg = (positions, count) => {
-    const pool = active.filter(p => positions.includes(p.pos)).sort((a,b) => b.ovr - a.ovr).slice(0, count);
-    return pool.length ? pool.reduce((s, p) => s + p.ovr, 0) / pool.length : 60;
+    const pool = active.filter(p => positions.includes(p.pos)).sort((a,b) => getEffectiveOvr(b) - getEffectiveOvr(a)).slice(0, count);
+    return pool.length ? pool.reduce((s, p) => s + getEffectiveOvr(p), 0) / pool.length : 60;
   };
   const off = (topAvg(["QB"],1)*1.6 + topAvg(["RB"],1) + topAvg(["WR"],3) + topAvg(["TE"],1) + topAvg(["OL"],5)) / 5.6;
   const def = (topAvg(["DL"],4) + topAvg(["LB"],3) + topAvg(["CB"],3) + topAvg(["S"],2)) / 4;
@@ -423,8 +623,8 @@ function getTeamUnitRatings(team) {
 
 function creditPossessionStats(offTeam, defTeam, isTD, isTurnover) {
   const getStarters = (team, positions, count) =>
-    team.roster.filter(p => p.squad === "ACTIVE" && !p.suspensionGames && positions.includes(p.pos))
-               .sort((a,b) => b.ovr - a.ovr).slice(0, count);
+    team.roster.filter(p => p.squad === "ACTIVE" && isPlayerAvailable(p) && positions.includes(p.pos))
+               .sort((a,b) => getEffectiveOvr(b) - getEffectiveOvr(a)).slice(0, count);
 
   const qb = getStarters(offTeam, ["QB"], 1)[0];
   const rbs = getStarters(offTeam, ["RB"], 2);
@@ -493,6 +693,11 @@ function creditPossessionStats(offTeam, defTeam, isTD, isTurnover) {
   }
 }
 
+function isPlayerAvailable(player) {
+  return !player.suspensionGames && !(player.injury && player.injury.weeksRemaining > 0 &&
+    !player.injury.playingThrough);
+}
+
 function simSingleGame(game, isUserGame) {
   const home = G.teams[game.homeId];
   const away = G.teams[game.awayId];
@@ -512,7 +717,7 @@ function simSingleGame(game, isUserGame) {
   const homeAdvantage = game.neutralSite ? 0 : 2;
 
   [home, away].forEach(tm => {
-    tm.roster.filter(p => p.squad === "ACTIVE" && !p.suspensionGames).forEach(p => { ensureStats(p).games += 1; });
+    tm.roster.filter(p => p.squad === "ACTIVE" && isPlayerAvailable(p)).forEach(p => { ensureStats(p).games += 1; });
   });
 
   for (let possession = 1; possession <= 24; possession++) {
@@ -528,7 +733,7 @@ function simSingleGame(game, isUserGame) {
     if (Math.random() < 0.28) {
       const pen = pick(PENALTY_TYPES);
       const guiltyTeam = pen.side === "OFF" ? offTeam : defTeam;
-      const candidates = guiltyTeam.roster.filter(p => p.squad === "ACTIVE" && !p.suspensionGames && pen.pos.includes(p.pos));
+      const candidates = guiltyTeam.roster.filter(p => p.squad === "ACTIVE" && isPlayerAvailable(p) && pen.pos.includes(p.pos));
       const offender = candidates.sort((a,b) => (a[pen.trait] + rand(0,35)) - (b[pen.trait] + rand(0,35)))[0];
 
       if (offender) {
@@ -569,6 +774,12 @@ function simSingleGame(game, isUserGame) {
 
   [home, away].forEach(team => team.roster.forEach(player => {
     if (player.suspensionGames > 0) player.suspensionGames--;
+    if (player.injury && player.injury.weeksRemaining > 0) {
+      if (player.squad === "ACTIVE" && !player.injury.playingThrough) {
+        player.injuryGamesMissed = (player.injuryGamesMissed || 0) + 1;
+      }
+      player.injury.weeksRemaining--;
+    }
   }));
   game.played = true; game.homeScore = hScore; game.awayScore = aScore; game.logs = logs;
   const userTeam = [home, away].find(team => team.id === G.userTeamId);
@@ -910,6 +1121,9 @@ function signFreeAgent(playerId, offer) {
   };
   if (isResigning) {
     player.pendingContract = contract;
+    player.pendingTopExtension = isTopTenExtension(player, contract);
+    player.pendingHighGuarantee = offer.signingBonus >=
+      (offer.baseSalary * offer.years + offer.signingBonus) * 0.5;
     G.pendingContractDecisions = G.pendingContractDecisions.filter(id => id !== playerId);
     G.news.unshift(`${team.city} ${team.name} re-signed ${player.pos} ${player.name} to a ${offer.years}-year contract.`);
   } else {
@@ -1537,7 +1751,19 @@ function reSignPracticeSquadPlayer(playerId) {
 }
 
 function processSeasonRolloverAndCap() {
+  if (G.progressionReport && G.progressionReport.year === G.year) return;
   accountGmSeason();
+  const allPlayers = G.teams.flatMap(team => team.roster);
+  const topPerformers = new Set();
+  [...new Set(allPlayers.map(player => player.pos))].forEach(pos => {
+    allPlayers.filter(player => player.pos === pos && progressionPerformance(player) > 0)
+      .sort((a, b) => progressionPerformance(b) - progressionPerformance(a)).slice(0, 10)
+      .forEach(player => topPerformers.add(player.id));
+  });
+  const report = { year: G.year, players: [], retirements: [] };
+  const mentors = new Map(G.teams.map(team => [team.id, new Set(team.roster
+    .filter(player => Array.isArray(player.traits) && player.traits.includes("Mentor"))
+    .map(player => player.pos))]));
   const pendingRollover = G.pendingSeasonRollover;
   const revGrowth = pendingRollover ? pendingRollover.revGrowth : 1 + (rand(50, 90) / 1000);
   G.leagueRevenueIndex = round1(G.leagueRevenueIndex * revGrowth);
@@ -1546,6 +1772,14 @@ function processSeasonRolloverAndCap() {
     : round1(G.leagueBaseCap * revGrowth);
   G.freeAgents = G.freeAgents || [];
   ageUnfoundChipFreeAgents(G.year + 1);
+  G.freeAgents = G.freeAgents.filter(player => {
+    if (player.undraftedFreeAgent && !player.chipDiscovered) return true;
+    player.age++;
+    const entry = runPlayerProgression(player, null, G.year, topPerformers);
+    report.players.push(entry);
+    if (entry.retired) report.retirements.push(entry);
+    return !entry.retired;
+  });
 
   G.teams.forEach(t => {
     t.roster.forEach(player => addCurrentSeasonToCareer(player, G.year));
@@ -1577,10 +1811,14 @@ function processSeasonRolloverAndCap() {
         p.contract.guaranteedAmount = round1(Math.max(0,
           p.contract.guaranteedAmount - annualGuarantee));
       }
-      if (p.age <= 25 && p.ovr < p.pot) {
-        p.ovr = Math.min(p.pot, p.ovr + getSeasonDevelopmentGain(p, t));
+      const entry = runPlayerProgression(p, t, G.year, topPerformers, Math.random,
+        mentors.get(t.id).has(p.pos) && !(Array.isArray(p.traits) && p.traits.includes("Mentor")));
+      report.players.push(entry);
+      if (entry.retired) {
+        report.retirements.push(entry);
+        t.deadCapCurrent = round1(t.deadCapCurrent + p.contract.proratedBonus * p.contract.yearsLeft);
+        return false;
       }
-      else if (p.age >= 30) p.ovr = Math.max(45, p.ovr - rand(1, 4));
       if (p.pendingRelease) {
         delete p.pendingRelease;
         p.contract.yearsLeft = 0;
@@ -1592,6 +1830,7 @@ function processSeasonRolloverAndCap() {
     });
   });
 
+  G.progressionReport = report;
   G.teams.forEach(team => {
     Object.values(STAFF_ROLES).forEach(config => {
       if (config.max === 1) {

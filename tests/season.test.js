@@ -99,6 +99,172 @@ async function createGame(initializeGame = true) {
   return context;
 }
 
+test("progression caps ratings, delays elite decline, and prevents age cliffs", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  const result = run(`(() => {
+    const team = G.teams[0];
+    const make = (age, ovr, pot) => {
+      const p = genPlayer('RB');
+      Object.assign(p, {age, ovr, pot, motivationArchetype:'Perennial Pro', stats:createEmptyPlayerStats()});
+      p.stats.games = 17;
+      return p;
+    };
+    const elite = make(29, 95, 99), standard = make(29, 90, 99), ceiling = make(24, 99, 99);
+    const veteran = make(37, 99, 99);
+    team.roster = [elite, standard, ceiling, veteran]; team.wins = 9; team.losses = 8;
+    runPlayerProgression(elite, team, G.year, new Set(), () => 0.99);
+    runPlayerProgression(standard, team, G.year, new Set(), () => 0.99);
+    runPlayerProgression(ceiling, team, G.year, new Set(), () => 0.99);
+    runPlayerProgression(veteran, team, G.year, new Set(), () => 0.99);
+    return { elite:elite.ovr, eliteSpeed:elite.speed, standard:standard.ovr,
+      standardSpeed:standard.speed, ceiling:ceiling.ovr, veteran:veteran.ovr, shield:elite.eliteLongevityShield };
+  })()`);
+  assert.equal(result.shield, true);
+  assert.equal(result.eliteSpeed, 95);
+  assert.ok(result.standardSpeed < 90);
+  assert.ok(result.standard >= 87);
+  assert.equal(result.ceiling, 99);
+  assert.ok(result.veteran >= 96);
+});
+
+test("contract focus, payday slump, and rebound remain temporary and bounded", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  const result = run(`(() => {
+    const team = G.teams[0], p = genPlayer('QB');
+    Object.assign(p, {age:29, ovr:80, pot:90, motivationArchetype:'Contract-Year Climber'});
+    team.roster = [p]; team.wins = 9; team.losses = 8; p.stats.games = 17;
+    p.contract.yearsLeft = 1;
+    runPlayerProgression(p, team, 2026, new Set(), () => 0);
+    const surge = p.effectiveOVRModifier, base = p.ovr;
+    p.contract.yearsLeft = 4; p.pendingTopExtension = true;
+    runPlayerProgression(p, team, 2027, new Set(), () => 0);
+    const slump = p.effectiveOVRModifier, afterSlump = p.ovr;
+    runPlayerProgression(p, team, 2028, new Set(), () => 0);
+    return {surge, slump, rebound:p.effectiveOVRModifier, base, afterSlump, final:p.ovr, effective:getEffectiveOvr(p)};
+  })()`);
+  assert.equal(result.surge, 2);
+  assert.equal(result.slump, -3);
+  assert.equal(result.rebound, 3);
+  assert.equal(result.afterSlump, result.base);
+  assert.equal(result.final, result.base);
+  assert.ok(result.effective <= 90);
+});
+
+test("rebound probabilities and coach discipline respect their thresholds", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  const result = run(`(() => {
+    const team = G.teams[0];
+    const player = archetype => {
+      const p = genPlayer('QB');
+      Object.assign(p, {age:31, ovr:80, pot:99, motivationArchetype:archetype});
+      team.roster = [p]; return p;
+    };
+    const check = (archetype, roll) => {
+      const p = player(archetype);
+      if (archetype === 'Resilient Veteran') p.previousSeasonOvrDrop = 3;
+      else p.postPaydaySeason = 2026;
+      runPlayerProgression(p, team, 2026, new Set(), () => roll);
+      return p.effectiveOVRModifier;
+    };
+    const resilientHit = check('Resilient Veteran', 0.59);
+    const resilientMiss = check('Resilient Veteran', 0.60);
+    const paydayHit = check('Contract-Year Climber', 0.64);
+    const paydayMiss = check('Contract-Year Climber', 0.65);
+    const coast = strict => {
+      const p = player('Complacent');
+      team.staff.hc.rating = strict ? 85 : 84;
+      p.pendingHighGuarantee = true;
+      runPlayerProgression(p, team, 2026, new Set(), () => 0);
+      return p.ovr;
+    };
+    return {resilientHit, resilientMiss, paydayHit, paydayMiss, strict:coast(true), lax:coast(false)};
+  })()`);
+  assert.ok(result.resilientHit >= 2 && result.resilientHit <= 4);
+  assert.equal(result.resilientMiss, 0);
+  assert.ok(result.paydayHit >= 3 && result.paydayHit <= 4);
+  assert.equal(result.paydayMiss, 0);
+  assert.equal(result.strict, 80);
+  assert.equal(result.lax, 78);
+});
+
+test("mentor growth, injury risk, trait caps, and retirement are deterministic", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  const result = run(`(() => {
+    const team = G.teams[0], p = genPlayer('WR');
+    Object.assign(p, {age:23, ovr:70, pot:95, motivationArchetype:'Perennial Pro'});
+    p.stats.games = 17; team.wins = 9; team.losses = 8;
+    const other = JSON.parse(JSON.stringify(p));
+    const mentor = genPlayer('WR'); mentor.traits = ['Mentor'];
+    team.roster = [p, mentor];
+    runPlayerProgression(p, team, 2026, new Set(), () => 0.99, true);
+    team.roster = [other];
+    runPlayerProgression(other, team, 2026, new Set(), () => 0.99, false);
+    const veteran = genPlayer('RB');
+    Object.assign(veteran, {age:34, ovr:60, pot:80, motivationArchetype:'Perennial Pro',
+      traits:['One','Two','Three','Four'], injury:{type:'ACL', weeksRemaining:0}});
+    team.roster = [veteran];
+    const entry = runPlayerProgression(veteran, team, 2026, new Set(), () => 0);
+    return {mentored:p.technique, ordinary:other.technique, retired:entry.retired,
+      injury:entry.tags.includes('Major Injury Recovery'), traits:veteran.traits.length, speed:veteran.speed};
+  })()`);
+  assert.ok(result.mentored > result.ordinary);
+  assert.equal(result.retired, true);
+  assert.equal(result.injury, true);
+  assert.equal(result.traits, 4);
+  assert.ok(result.speed <= 56);
+});
+
+test("rollover persists its report and does not apply progression twice", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  run(`globalThis.player = G.teams[G.userTeamId].roster[0];
+    player.age = 23; player.ovr = 70; player.pot = 90; player.stats.games = 17;
+    player.contract.yearsLeft = 4;
+    G.teams[G.userTeamId].wins = 9; G.teams[G.userTeamId].losses = 8;
+    beginContractDecisions(); advanceOffseasonStage();`);
+  const id = run("player.id");
+  const before = run("JSON.stringify(G.progressionReport)");
+  await run("saveWriteQueue");
+  await run("loadSaveSlot(1)");
+  assert.equal(run("JSON.stringify(G.progressionReport)"), before);
+  assert.ok(run(`G.progressionReport.players.some(entry => entry.playerId === '${id}')`));
+  assert.match(run("viewHub()"), /Offseason Progression/);
+  run("openProgressionReport('retirements')");
+  assert.match(run("document.getElementById('modalContent').innerHTML"), /League Retirements/);
+  const attributes = run(`JSON.stringify(PROGRESSION_ATTRIBUTES.map(key => G.teams.flatMap(t => t.roster).find(p => p.id === '${id}')[key]))`);
+  run("processSeasonRolloverAndCap()");
+  assert.equal(run("JSON.stringify(G.progressionReport)"), before);
+  assert.equal(run(`JSON.stringify(PROGRESSION_ATTRIBUTES.map(key => G.teams.flatMap(t => t.roster).find(p => p.id === '${id}')[key]))`), attributes);
+});
+
+test("playing-time proxy, injury history, and positional extension threshold use actual data", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  const result = run(`(() => {
+    const team = G.teams[0], player = genPlayer('QB'), reserve = genPlayer('QB');
+    player.ovr = 90; reserve.ovr = 60; player.stats.games = reserve.stats.games = 17;
+    team.roster = [player, reserve]; team.wins = 9; team.losses = 8;
+    const starterShare = getProgressionPlayingTime(player, team);
+    const reserveShare = getProgressionPlayingTime(reserve, team);
+    const isTop = isTopTenExtension(player, {baseSalary:1000, proratedBonus:0});
+    const notTop = isTopTenExtension(player, {baseSalary:0, proratedBonus:0});
+    player.injuryGamesMissed = 6; player.age = 25; player.pot = 99;
+    runPlayerProgression(player, team, 2026, new Set(), () => 0.99);
+    player.injuryGamesMissed = 6;
+    runPlayerProgression(player, team, 2027, new Set(), () => 0.99);
+    return {starterShare, reserveShare, isTop, notTop, prone:player.traits.includes('Injury Prone')};
+  })()`);
+  assert.equal(result.starterShare, 1);
+  assert.equal(result.reserveShare, 0.45);
+  assert.equal(result.isTop, true);
+  assert.equal(result.notTop, false);
+  assert.equal(result.prone, true);
+});
+
 test("initializes and persists a default GM profile without a creation modal", async () => {
   const context = await createGame();
   const run = script => vm.runInContext(script, context);
