@@ -4,6 +4,8 @@ let rosterSort = "ovr";
 let draftPosFilter = "ALL";
 let statsScope = "TEAM"; // TEAM | LEAGUE
 let statsCat = "PASS";   // PASS | RUSH | REC | DEF | PEN
+let leagueView = "STANDINGS";
+let scheduleTeamId = null;
 
 
 function switchTab(tab) {
@@ -283,9 +285,11 @@ function viewStats() {
   const rows = filtered.slice(0, 35).map((p, i) => {
     const s = p.stats;
     let line = "";
-    if (statsCat === "PASS") line = `${s.passYds} YDS • ${s.passTD} TD • ${s.ints} INT`;
-    else if (statsCat === "RUSH") line = `${s.rushYds} YDS • ${s.rushTD} TD`;
-    else if (statsCat === "REC") line = `${s.rec} REC • ${s.recYds} YDS • ${s.recTD} TD`;
+    if (statsCat === "PASS") {
+      const pct = s.passAtt ? Math.round((s.passCmp / s.passAtt) * 100) : 0;
+      line = `${s.passCmp}/${s.passAtt} • ${pct}% • ${s.passYds} YDS • ${s.passTD} TD • ${s.ints} INT`;
+    } else if (statsCat === "RUSH") line = `${s.rushAtt} ATT • ${s.rushYds} YDS • ${s.rushTD} TD`;
+    else if (statsCat === "REC") line = `${s.rec} REC/${s.recTargets} TGT • ${s.recYds} YDS • ${s.recTD} TD`;
     else if (statsCat === "DEF") line = `${s.tackles} TKL • ${s.sacks} SCK • ${s.defInts} INT`;
     else line = `${s.penalties} Flags • ${s.penYds} Yds`;
 
@@ -321,6 +325,49 @@ function viewStats() {
 }
 
 function viewLeague() {
+  if (scheduleTeamId === null || !G.teams[scheduleTeamId]) scheduleTeamId = G.userTeamId;
+  const selectedTeam = G.teams[scheduleTeamId];
+  if (leagueView === "SCHEDULE") {
+    const teamGames = G.schedule.map((games, index) => {
+      const game = games.find(g => g.homeId === selectedTeam.id || g.awayId === selectedTeam.id);
+      if (!game) return { week: index + 1, game: null };
+      const isHome = game.homeId === selectedTeam.id;
+      const opponent = G.teams[isHome ? game.awayId : game.homeId];
+      return { week: index + 1, game, isHome, opponent };
+    });
+    const gameCount = teamGames.filter(item => item.game).length;
+    const byeCount = teamGames.filter(item => !item.game).length;
+    return `
+      <div class="card">
+        <div class="card-header">
+          <span>Season Schedule</span>
+          <span class="badge ${gameCount === 17 && byeCount === 1 ? "ovr" : "ps"}">${gameCount}/17 games • ${byeCount} bye</span>
+        </div>
+        <div class="grid-2" style="margin-bottom:10px">
+          <button class="secondary" onclick="leagueView='STANDINGS';render()">Standings</button>
+          <button onclick="leagueView='SCHEDULE';render()">Schedule</button>
+        </div>
+        <select aria-label="Select team schedule" onchange="scheduleTeamId=Number(this.value);render()">
+          ${G.teams.map(t => `<option value="${t.id}" ${t.id === selectedTeam.id ? "selected" : ""}>${t.city} ${t.name}</option>`).join("")}
+        </select>
+        <div class="sub-meta" style="margin:8px 0">${selectedTeam.conf} ${selectedTeam.div} • ${gameCount} scheduled games • ${byeCount} bye week${byeCount === 1 ? "" : "s"}</div>
+        ${teamGames.map(item => {
+          if (!item.game) {
+            return `<div class="row"><span><b>Week ${item.week}</b></span><span class="badge ps">BYE</span></div>`;
+          }
+          const result = item.game.played
+            ? `${item.game.homeScore}-${item.game.awayScore} ${item.game.homeScore === item.game.awayScore ? "TIE" : ((item.isHome ? item.game.homeScore > item.game.awayScore : item.game.awayScore > item.game.homeScore) ? "W" : "L")}`
+            : "Scheduled";
+          return `
+            <div class="row">
+              <span><b>Week ${item.week}</b> • ${item.isHome ? "vs" : "@"} ${item.opponent.city} ${item.opponent.name}</span>
+              <span class="badge">${result}</span>
+            </div>`;
+        }).join("")}
+      </div>
+    `;
+  }
+
   const sorted = [...G.teams].sort((a,b) => (b.wins - a.wins) || ((b.pf-b.pa) - (a.pf-a.pa)));
   return `
     <div class="card">
@@ -331,6 +378,10 @@ function viewLeague() {
           <button class="sm danger" onclick="localStorage.removeItem('gridiron_gm_save_v1');initNewLeague(G.userTeamId);render();">Reset</button>
 
         </div>
+      </div>
+      <div class="grid-2" style="margin-bottom:10px">
+        <button onclick="leagueView='STANDINGS';render()">Standings</button>
+        <button class="secondary" onclick="scheduleTeamId=G.userTeamId;leagueView='SCHEDULE';render()">Schedule</button>
       </div>
       ${sorted.map((t, i) => `
         <div class="row" style="${t.id===G.userTeamId?'background:rgba(56,189,248,0.1);padding:8px;border-radius:6px':''}">

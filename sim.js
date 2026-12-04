@@ -7,20 +7,6 @@ const PENALTY_TYPES = [
   { name:"Illegal Contact", yds:5, side:"DEF", pos:["CB","S"], trait:"technique" }
 ];
 
-function generateSchedule(teams) {
-  const weeks = [];
-  const ids = teams.map(t => t.id);
-  for (let w = 1; w <= 18; w++) {
-    const shuffled = [...ids].sort(() => Math.random() - 0.5);
-    const games = [];
-    for (let i = 0; i < 32; i += 2) {
-      games.push({ homeId: shuffled[i], awayId: shuffled[i+1], played: false, homeScore: 0, awayScore: 0, logs: [] });
-    }
-    weeks.push(games);
-  }
-  return weeks;
-}
-
 function getTeamUnitRatings(team) {
   const active = team.roster.filter(p => p.squad === "ACTIVE");
   const topAvg = (positions, count) => {
@@ -35,7 +21,7 @@ function getTeamUnitRatings(team) {
   };
 }
 
-function creditDriveStats(offTeam, defTeam, yds, isTD) {
+function creditPossessionStats(offTeam, defTeam, isTD, isTurnover) {
   const getStarters = (team, positions, count) =>
     team.roster.filter(p => p.squad === "ACTIVE" && positions.includes(p.pos))
                .sort((a,b) => b.ovr - a.ovr).slice(0, count);
@@ -44,21 +30,54 @@ function creditDriveStats(offTeam, defTeam, yds, isTD) {
   const rbs = getStarters(offTeam, ["RB"], 2);
   const targets = getStarters(offTeam, ["WR","TE","RB"], 5);
   const defenders = getStarters(defTeam, ["DL","LB","CB","S"], 11);
+  if (!qb) return;
 
-  if (yds > 0) {
-    const passShare = Math.random() < 0.62;
-    if (passShare && qb && targets.length) {
-      const rec = pick(targets);
-      const qS = ensureStats(qb), rS = ensureStats(rec);
-      qS.passYds += yds;
-      rS.rec += rand(1, 3);
-      rS.recYds += yds;
-      if (isTD) { qS.passTD += 1; rS.recTD += 1; }
+  const passAtt = rand(4, 10);
+  const passCmp = rand(Math.max(2, Math.round(passAtt * 0.48)), Math.min(passAtt, Math.round(passAtt * 0.76)));
+  const qS = ensureStats(qb);
+  qS.passAtt += passAtt;
+  qS.passCmp += passCmp;
+  qS.passYds += passCmp * rand(7, 13);
+
+  for (let i = 0; i < passAtt; i++) {
+    if (!targets.length) break;
+    const target = pick(targets);
+    ensureStats(target).recTargets++;
+  }
+  for (let i = 0; i < passCmp; i++) {
+    if (!targets.length) break;
+    const receiver = pick(targets);
+    const rS = ensureStats(receiver);
+    rS.rec++;
+    rS.recYds += rand(5, 24);
+  }
+
+  if (rbs.length) {
+    const rushAtt = rand(4, 9);
+    const rb = Math.random() < 0.72 ? rbs[0] : (rbs[1] || rbs[0]);
+    const rbS = ensureStats(rb);
+    rbS.rushAtt += rushAtt;
+    rbS.rushYds += rand(rushAtt * 2, rushAtt * 5);
+  }
+
+  if (isTD) {
+    if (Math.random() < 0.62) {
+      qS.passTD++;
+      if (targets.length) ensureStats(pick(targets)).recTD++;
     } else if (rbs.length) {
-      const rb = Math.random() < 0.72 ? rbs[0] : (rbs[1] || rbs[0]);
-      const rbS = ensureStats(rb);
-      rbS.rushYds += yds;
-      if (isTD) rbS.rushTD += 1;
+      ensureStats(rbs[0]).rushTD++;
+    }
+  }
+
+  if (isTurnover) {
+    if (Math.random() < 0.65) {
+      qS.ints++;
+      const db = pick(getStarters(defTeam, ["CB","S","LB"], 7));
+      if (db) ensureStats(db).defInts++;
+    } else if (rbs.length) {
+      ensureStats(rbs[0]).fumLost++;
+      const defender = pick(getStarters(defTeam, ["DL","LB","CB","S"], 11));
+      if (defender) ensureStats(defender).forcedFumbles++;
     }
   }
 
@@ -83,19 +102,21 @@ function simSingleGame(game, isUserGame) {
   const aRat = getTeamUnitRatings(away);
   let hScore = 0, aScore = 0;
   const logs = [];
+  const homeAdvantage = game.homeId === home.id ? 2 : 0;
 
   [home, away].forEach(tm => {
     tm.roster.filter(p => p.squad === "ACTIVE").forEach(p => { ensureStats(p).games += 1; });
   });
 
-  for (let d = 1; d <= 20; d++) {
-    const isHomeOff = d % 2 === 1;
+  for (let possession = 1; possession <= 24; possession++) {
+    const isHomeOff = possession % 2 === 1;
     const offTeam = isHomeOff ? home : away;
     const defTeam = isHomeOff ? away : home;
     const offPower = isHomeOff ? hRat.off + 2 : aRat.off;
     const defPower = isHomeOff ? aRat.def : hRat.def;
-    const qtr = Math.ceil(d / 5);
-    let driveYds = rand(18, 45) + Math.round((offPower - defPower) * 0.8);
+    const qtr = Math.min(4, Math.ceil(possession / 6));
+    let possessionYds = rand(20, 48) + Math.round((offPower - defPower) * 0.8);
+    if (isHomeOff) possessionYds += homeAdvantage;
 
     if (Math.random() < 0.28) {
       const pen = pick(PENALTY_TYPES);
@@ -107,7 +128,7 @@ function simSingleGame(game, isUserGame) {
         const oS = ensureStats(offender);
         oS.penalties += 1;
         oS.penYds += pen.yds;
-        if (pen.side === "OFF") driveYds -= pen.yds; else driveYds += pen.yds;
+        if (pen.side === "OFF") possessionYds -= pen.yds; else possessionYds += pen.yds;
         if (isUserGame) {
           logs.push({
             type: "PENALTY", qtr,
@@ -119,17 +140,18 @@ function simSingleGame(game, isUserGame) {
     }
 
     const roll = rand(1, 100) + (offPower - defPower);
-    if (roll > 68 && driveYds >= 42) {
-      const tdYds = Math.max(45, driveYds);
-      creditDriveStats(offTeam, defTeam, tdYds, true);
+    if (roll > 74 && possessionYds >= 38) {
+      creditPossessionStats(offTeam, defTeam, true, false);
       if (isHomeOff) hScore += 7; else aScore += 7;
-      if (isUserGame) logs.push({ type:"SCORE", qtr, text:`Q${qtr}: ${offTeam.name} Touchdown drive (${tdYds} yds)!` });
-    } else if (roll > 46 && driveYds >= 28) {
-      creditDriveStats(offTeam, defTeam, driveYds, false);
+      if (isUserGame) logs.push({ type:"SCORE", qtr, text:`Q${qtr}: ${offTeam.name} touchdown (${possessionYds} yds)!` });
+    } else if (roll > 48 && possessionYds >= 24) {
+      creditPossessionStats(offTeam, defTeam, false, false);
       if (isHomeOff) hScore += 3; else aScore += 3;
       if (isUserGame) logs.push({ type:"SCORE", qtr, text:`Q${qtr}: ${offTeam.name} kicks a field goal.` });
     } else {
-      creditDriveStats(offTeam, defTeam, Math.max(0, Math.round(driveYds * 0.45)), false);
+      const turnover = roll < 22;
+      creditPossessionStats(offTeam, defTeam, false, turnover);
+      if (turnover && isUserGame) logs.push({ type:"SCORE", qtr, text:`Q${qtr}: ${offTeam.name} turns the ball over.` });
     }
   }
 

@@ -68,7 +68,7 @@ function genPlayer(pos, isRookie = false, tier = "depth") {
     awareness: rand(45, 95),
     squad: "ACTIVE",
     contract: { yearsLeft: yrs, baseSalary: baseSal, proratedBonus: bonusPerYr, originalYears: yrs },
-    stats: { games: 0, passYds: 0, passTD: 0, ints: 0, rushYds: 0, rushTD: 0, rec: 0, recYds: 0, recTD: 0, tackles: 0, sacks: 0, defInts: 0, penalties: 0, penYds: 0 }
+    stats: { games: 0, passAtt: 0, passCmp: 0, passYds: 0, passTD: 0, ints: 0, rushAtt: 0, rushYds: 0, rushTD: 0, recTargets: 0, rec: 0, recYds: 0, recTD: 0, tackles: 0, sacks: 0, defInts: 0, fumLost: 0, forcedFumbles: 0, penalties: 0, penYds: 0 }
 
   };
 }
@@ -92,16 +92,189 @@ function genDraftClass(year) {
   }
   return prospects.sort((a,b) => (b.ovr + b.pot*0.4 + rand(-8,8)) - (a.ovr + a.pot*0.4));
 }
-function generateSchedule(teams) {
-  const weeks = [];
-  const ids = teams.map(t => t.id);
-  for (let w = 1; w <= 18; w++) {
-    const shuffled = [...ids].sort(() => Math.random() - 0.5);
-    const games = [];
-    for (let i = 0; i < 32; i += 2) {
-      games.push({ homeId: shuffled[i], awayId: shuffled[i+1], played: false, homeScore: 0, awayScore: 0, logs: [] });
+function generateScheduleLegacy(teams) {
+  const edges = [];
+  const edgeSet = new Set();
+  const addEdge = (a, b, count = 1) => {
+    const lo = Math.min(a, b), hi = Math.max(a, b);
+    const key = `${lo}-${hi}`;
+    for (let i = 0; i < count; i++) {
+      if (!edgeSet.has(key) || i > 0) {
+        edges.push({ a: lo, b: hi });
+      }
+      edgeSet.add(key);
     }
-    weeks.push(games);
+  };
+  const addUnique = (a, b) => {
+    const lo = Math.min(a, b), hi = Math.max(a, b);
+    const key = `${lo}-${hi}`;
+    if (lo !== hi && !edgeSet.has(key)) {
+      edgeSet.add(key);
+      edges.push({ a: lo, b: hi });
+    }
+  };
+
+  // Six division games, with each pair meeting twice.
+  teams.forEach(team => {
+    teams.filter(t => t.conf === team.conf && t.div === team.div && t.id !== team.id)
+      .forEach(rival => addUnique(team.id, rival.id));
+  });
+  const divisionEdges = [...edges];
+  edges.length = 0;
+  divisionEdges.forEach(edge => addUnique(edge.a, edge.b));
+  teams.forEach(team => {
+    teams.filter(t => t.conf === team.conf && t.div === team.div && t.id !== team.id)
+      .forEach(rival => {
+        if (!edgeSet.has(`${Math.min(team.id, rival.id)}-${Math.max(team.id, rival.id)}-div2`)) {
+          edgeSet.add(`${Math.min(team.id, rival.id)}-${Math.max(team.id, rival.id)}-div2`);
+          edges.push({ a: team.id, b: rival.id });
+        }
+      });
+  });
+
+  // Four cross-conference division matchups.
+  teams.filter(t => t.conf === "AFC").forEach(team => {
+    const targetDivs = [...new Set(teams.filter(t => t.conf === "NFC").map(t => t.div))];
+    targetDivs.forEach((targetDiv, index) => {
+      const pool = teams.filter(t => t.conf === "NFC" && t.div === targetDiv);
+      addUnique(team.id, pool[(team.id + index) % pool.length].id);
+    });
+  });
+
+  // Seven rotating same-conference opponents outside the division.
+  ["AFC", "NFC"].forEach(conf => {
+    const confTeams = teams.filter(t => t.conf === conf);
+    confTeams.forEach(team => {
+      const candidates = confTeams
+        .filter(t => t.div !== team.div && t.id !== team.id)
+        .sort((a, b) => {
+          const da = edges.filter(e => e.a === team.id || e.b === team.id).length;
+          const db = edges.filter(e => e.a === team.id || e.b === team.id).length;
+          return da - db;
+        });
+      let added = 0;
+      for (const rival of candidates) {
+        if (edges.filter(e => e.a === team.id || e.b === team.id).length >= 17) break;
+        if (edges.filter(e => e.a === rival.id || e.b === rival.id).length >= 17) continue;
+        const before = edges.length;
+        addUnique(team.id, rival.id);
+        if (edges.length > before) added++;
+        if (added >= 7) break;
+      }
+    });
+  });
+
+  const remaining = [...edges];
+  const weeks = Array.from({ length: 18 }, () => []);
+  for (let w = 0; w < 17 && remaining.length; w++) {
+    const available = teams.map(t => t.id);
+    while (available.length >= 2) {
+      const candidates = remaining
+        .filter(e => available.includes(e.a) && available.includes(e.b))
+        .sort(() => Math.random() - 0.5);
+      if (!candidates.length) break;
+      const edge = candidates[0];
+      const homeId = Math.random() < 0.5 ? edge.a : edge.b;
+      const awayId = homeId === edge.a ? edge.b : edge.a;
+      weeks[w].push({ homeId, awayId, played: false, homeScore: 0, awayScore: 0, logs: [] });
+      available.splice(available.indexOf(edge.a), 1);
+      available.splice(available.indexOf(edge.b), 1);
+      remaining.splice(remaining.indexOf(edge), 1);
+    }
+  }
+
+  while (remaining.length) {
+    const edge = remaining[0];
+    let placed = false;
+    for (let w = 0; w < 18 && !placed; w++) {
+      if (weeks[w].some(g => g.homeId === edge.a || g.awayId === edge.a ||
+                             g.homeId === edge.b || g.awayId === edge.b)) continue;
+      const homeId = Math.random() < 0.5 ? edge.a : edge.b;
+      const awayId = homeId === edge.a ? edge.b : edge.a;
+      weeks[w].push({ homeId, awayId, played: false, homeScore: 0, awayScore: 0, logs: [] });
+      remaining.shift();
+      placed = true;
+    }
+    if (!placed) break;
+  }
+  return weeks;
+}
+
+function generateSchedule(teams) {
+  const matchups = [];
+  const pairCount = new Map();
+  const keyOf = (a, b) => `${Math.min(a, b)}-${Math.max(a, b)}`;
+
+  const addMatchup = (a, b) => {
+    if (a === b) return;
+    matchups.push({ a, b });
+  };
+
+  // Six division games: two against each of three rivals.
+  teams.forEach(team => {
+    teams.filter(t => t.conf === team.conf && t.div === team.div && t.id > team.id)
+      .forEach(rival => {
+        addMatchup(team.id, rival.id);
+        addMatchup(team.id, rival.id);
+        pairCount.set(keyOf(team.id, rival.id), 2);
+      });
+  });
+
+  // Seven games against other conference opponents outside the division.
+  ["AFC", "NFC"].forEach(conf => {
+    const pool = teams.filter(t => t.conf === conf);
+    pool.forEach(team => {
+      let added = 0;
+      const candidates = pool
+        .filter(t => t.id !== team.id && t.div !== team.div)
+        .sort(() => Math.random() - 0.5);
+      for (const rival of candidates) {
+        if (added >= 7) break;
+        const key = keyOf(team.id, rival.id);
+        if (matchups.filter(e => keyOf(e.a, e.b) === key).length) continue;
+        addMatchup(team.id, rival.id);
+        pairCount.set(key, 1);
+        added++;
+      }
+    });
+  });
+
+  // Four interconference games, paired by NFC division cycle.
+  teams.filter(t => t.conf === "AFC").forEach(team => {
+    const nfc = teams.filter(t => t.conf === "NFC");
+    const divisions = [...new Set(nfc.map(t => t.div))];
+    divisions.forEach((div, index) => {
+      const pool = nfc.filter(t => t.div === div);
+      const rival = pool[(team.id + index) % pool.length];
+      addMatchup(team.id, rival.id);
+    });
+  });
+
+  const remaining = [...matchups];
+  const weeks = Array.from({ length: 18 }, () => []);
+  const byes = Array.from({ length: 18 }, () => []);
+  [...teams].sort(() => Math.random() - 0.5).forEach((team, index) => byes[index % 18].push(team.id));
+
+  for (let w = 0; w < 18 && remaining.length; w++) {
+    const available = teams.map(t => t.id).filter(id => !byes[w].includes(id));
+    while (available.length >= 2) {
+      available.sort((a, b) =>
+        remaining.filter(e => e.a === a || e.b === a).length -
+        remaining.filter(e => e.a === b || e.b === b).length);
+      const teamId = available[0];
+      const candidates = remaining.filter(e =>
+        (e.a === teamId || e.b === teamId) &&
+        available.includes(e.a === teamId ? e.b : e.a));
+      if (!candidates.length) break;
+      const edge = candidates[Math.floor(Math.random() * candidates.length)];
+      const opponentId = edge.a === teamId ? edge.b : edge.a;
+      const homeId = Math.random() < 0.5 ? teamId : opponentId;
+      const awayId = homeId === teamId ? opponentId : teamId;
+      weeks[w].push({ homeId, awayId, played: false, homeScore: 0, awayScore: 0, logs: [] });
+      remaining.splice(remaining.indexOf(edge), 1);
+      available.splice(available.indexOf(teamId), 1);
+      available.splice(available.indexOf(opponentId), 1);
+    }
   }
   return weeks;
 }
@@ -167,7 +340,7 @@ function initNewLeague(userTeamIdx = 31) {
 
 function ensureStats(p) {
   if (!p.stats) p.stats = {};
-  const keys = ["games","passYds","passTD","ints","rushYds","rushTD","rec","recYds","recTD","tackles","sacks","defInts","penalties","penYds"];
+  const keys = ["games","passAtt","passCmp","passYds","passTD","ints","rushAtt","rushYds","rushTD","recTargets","rec","recYds","recTD","tackles","sacks","defInts","fumLost","forcedFumbles","penalties","penYds"];
   keys.forEach(k => { if (typeof p.stats[k] !== "number") p.stats[k] = 0; });
   return p.stats;
 }
