@@ -383,6 +383,12 @@ function getPlayerPreferences(player) {
   };
 }
 
+function generateMotivationArchetype() {
+  const roll = Math.random();
+  return roll < 0.45 ? "Perennial Pro" : roll < 0.65 ? "Contract-Year Climber" :
+    roll < 0.80 ? "Resilient Veteran" : "Complacent";
+}
+
 function genPlayer(pos, isRookie = false, tier = "depth") {
   const age = isRookie ? rand(21, 23) : rand(22, 33);
   const archetype = POSITION_ARCHETYPES[pos];
@@ -404,7 +410,7 @@ function genPlayer(pos, isRookie = false, tier = "depth") {
   return {
     id: "p_" + Math.random().toString(36).slice(2, 10),
     name: pick(FIRST_NAMES) + " " + pick(LAST_NAMES),
-    pos, age, ovr: baseOvr, pot,
+    pos, age, ovr: baseOvr, pot, motivationArchetype: generateMotivationArchetype(),
     discipline: rand(45, 95),
     technique: rand(45, 95),
     awareness: rand(45, 95),

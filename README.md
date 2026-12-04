@@ -14,6 +14,12 @@ Trade values use a Rich Hill-style exponential chart (`max(1, round(1000 × 0.96
 
 New franchises use `SCHEMA_VERSION = 2`. Saves from older schemas are discarded when save slots are read; valid v2 saves are preserved. Teams now store offensive/defensive schemes, owner preferences and staff budgets, expanded coaching/medical/scouting staff, and per-team scouting reports. Annual front-office cost includes staff salaries and the scouting budget. Players and prospects share position archetypes, upgrade buckets, XP, hidden traits, and an explicit injury state. Scouting progress, combine access, interviews, and qualitative reports are team-specific rather than stored on the shared prospect.
 
+## Offseason progression
+
+After re-signing and before free agency, the league records a saved progression and retirement report. Base ratings follow attribute changes and stay between 40 and the player's potential (at most 99); temporary motivation modifiers affect game ratings separately. The report can be reopened from the hub and includes team and league progression and league retirements.
+
+The simulation does not record snaps, position coaches, or discipline grades. Playing time is therefore a bounded proxy: games played divided by scheduled regular-season games, multiplied by 1.0 for a starter by position/depth or 0.45 for a reserve. Offensive, defensive, or special-teams coordinator rating represents development coaching; an 85-rated head coach represents strict discipline. Honors can trigger longevity when available, but this version does not generate All-Pro or Pro Bowl awards. Major-injury effects use the existing injury state; the game does not currently generate injuries. Injured players who are not playing through miss games while their recovery timer counts down.
+
 ## GM career
 
 The GM Office tracks a personal balance in millions, entirely separate from team cash and the player cap. At each offseason rollover, the GM receives salary less 30% personal overhead, plus a playoff bonus for reaching the postseason and a championship bonus for winning the title. Contracts expire after their final paid season; an extension or, below 20 owner approval, offers from three other teams must be accepted before the draft. The owner evaluates the season mandate, profitability after staff payroll, and staff budget compliance; Businessman approval skills increase rewards and protect against losses. Approval of 75 or higher increases the next staff budget by 5%.
