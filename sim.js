@@ -32,50 +32,52 @@ function creditPossessionStats(offTeam, defTeam, isTD, isTurnover) {
   const defenders = getStarters(defTeam, ["DL","LB","CB","S"], 11);
   if (!qb) return;
 
-  const passAtt = rand(4, 10);
-  const passCmp = rand(Math.max(2, Math.round(passAtt * 0.48)), Math.min(passAtt, Math.round(passAtt * 0.76)));
+  const passAtt = rand(2, 4);
+  const passCmp = rand(Math.max(1, Math.round(passAtt * 0.55)), Math.min(passAtt, Math.round(passAtt * 0.75)));
   const qS = ensureStats(qb);
   qS.passAtt += passAtt;
   qS.passCmp += passCmp;
-  qS.passYds += passCmp * rand(7, 13);
 
+  const completedTargets = [];
   for (let i = 0; i < passAtt; i++) {
     if (!targets.length) break;
     const target = pick(targets);
-    ensureStats(target).recTargets++;
-  }
-  for (let i = 0; i < passCmp; i++) {
-    if (!targets.length) break;
-    const receiver = pick(targets);
-    const rS = ensureStats(receiver);
-    rS.rec++;
-    rS.recYds += rand(5, 24);
+    const targetStats = ensureStats(target);
+    targetStats.recTargets++;
+    if (i < passCmp) {
+      const receivingYards = rand(5, 15);
+      targetStats.rec++;
+      targetStats.recYds += receivingYards;
+      qS.passYds += receivingYards;
+      completedTargets.push(target);
+    }
   }
 
   if (rbs.length) {
-    const rushAtt = rand(4, 9);
+    const rushAtt = rand(1, 3);
     const rb = Math.random() < 0.72 ? rbs[0] : (rbs[1] || rbs[0]);
     const rbS = ensureStats(rb);
     rbS.rushAtt += rushAtt;
-    rbS.rushYds += rand(rushAtt * 2, rushAtt * 5);
+    rbS.rushYds += rand(rushAtt * 3, rushAtt * 5);
   }
 
   if (isTD) {
     if (Math.random() < 0.62) {
       qS.passTD++;
-      if (targets.length) ensureStats(pick(targets)).recTD++;
+      if (completedTargets.length) ensureStats(pick(completedTargets)).recTD++;
     } else if (rbs.length) {
       ensureStats(rbs[0]).rushTD++;
     }
   }
 
   if (isTurnover) {
-    if (Math.random() < 0.65) {
+    if (Math.random() < 0.75) {
       qS.ints++;
       const db = pick(getStarters(defTeam, ["CB","S","LB"], 7));
       if (db) ensureStats(db).defInts++;
     } else if (rbs.length) {
-      ensureStats(rbs[0]).fumLost++;
+      const fumbler = Math.random() < 0.72 ? rbs[0] : (rbs[1] || rbs[0]);
+      ensureStats(fumbler).fumLost++;
       const defender = pick(getStarters(defTeam, ["DL","LB","CB","S"], 11));
       if (defender) ensureStats(defender).forcedFumbles++;
     }
@@ -145,7 +147,7 @@ function simSingleGame(game, isUserGame) {
       if (isHomeOff) hScore += 3; else aScore += 3;
       if (isUserGame) logs.push({ type:"SCORE", qtr, text:`Q${qtr}: ${offTeam.name} kicks a field goal.` });
     } else {
-      const turnover = roll < 22;
+      const turnover = roll < 12;
       creditPossessionStats(offTeam, defTeam, false, turnover);
       if (turnover && isUserGame) logs.push({ type:"SCORE", qtr, text:`Q${qtr}: ${offTeam.name} turns the ball over.` });
     }
