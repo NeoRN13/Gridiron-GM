@@ -167,9 +167,12 @@ async function startNewGameInSlot(slotId, teamId) {
 async function loadSaveSlot(slotId) {
   const slot = (await getSaveSlots()).find(savedSlot => savedSlot.id === slotId);
   if (!slot || !slot.game) return;
+  if (slot.game.schemaVersion !== SCHEMA_VERSION) {
+    await deleteSaveSlotData(slotId);
+    return;
+  }
   activeSaveSlotId = slotId;
   G = slot.game;
-  migrateFictionalIdentity(G);
   if (!Array.isArray(G.champions)) G.champions = [];
   if (!Array.isArray(G.freeAgents)) G.freeAgents = [];
   if (!Array.isArray(G.pendingContractDecisions)) G.pendingContractDecisions = [];
@@ -177,6 +180,7 @@ async function loadSaveSlot(slotId) {
   if (!G.offseasonStage && G.phase === "CONTRACT_DECISIONS") {
     G.offseasonStage = "RESIGNING";
     G.draftClass = genDraftClass(G.year + 1);
+    initializeScoutingReports();
     G.draftPickIdx = 0;
   } else if (!G.offseasonStage && G.phase === "OFFSEASON") {
     G.offseasonStage = "DRAFT";
@@ -189,6 +193,7 @@ async function loadSaveSlot(slotId) {
         !Number.isFinite(prospect.combine.forty) || !Number.isFinite(prospect.draftGrade) ||
         typeof prospect.draftable !== "boolean"))) {
     G.draftClass = genDraftClass(G.year + 1);
+    initializeScoutingReports();
   }
   if (!Array.isArray(G.draftPicks)) G.draftPicks = [];
   if (!Array.isArray(G.draftHistory)) G.draftHistory = [];
@@ -199,14 +204,6 @@ async function loadSaveSlot(slotId) {
       (!G.draftPicks.length || G.draftYear !== G.year + 1)) initializeDraftOrder();
   [...G.teams.flatMap(team => team.roster), ...G.freeAgents].forEach(player => {
     ensureStats(player);
-    if (!player.careerStats) {
-      player.careerStats = createEmptyPlayerStats();
-      if (G.phase === "OFFSEASON" || G.phase === "CONTRACT_DECISIONS") {
-        PLAYER_STAT_KEYS.forEach(key => { player.careerStats[key] = player.stats[key]; });
-        player.careerStatsLastAddedYear = G.year;
-        player.lastSeasonYear = G.year;
-      }
-    }
     ensureCareerStats(player);
   });
   if (!G.scheduleRulesVersion || G.scheduleRulesVersion < SCHEDULE_RULES_VERSION) {
@@ -787,11 +784,17 @@ function scoutProspect(id) {
   if (!scoutingOpen) return;
   const t = G.teams[G.userTeamId];
   const p = G.draftClass.find(x => x.id === id);
-  if (!p || p.scouted || p.draftedBy !== null) return;
+  const report = p && getProspectScoutingReport(G.userTeamId, id);
+  if (!p || !report || report.scoutProgress >= 100 || p.draftedBy !== null) return false;
   if (t.cash < 0.5) { alert("Need $0.5M cash to run private workout."); return; }
   t.cash = round1(t.cash - 0.5);
-  p.scouted = true;
+  report.scoutProgress = Math.min(100, report.scoutProgress + 25);
+  const ratingRadius = Math.ceil(12 * (1 - report.scoutProgress / 100));
+  report.ovrRange = [Math.max(40, p.ovr - ratingRadius), Math.min(99, p.ovr + ratingRadius)];
+  report.potRange = [Math.max(50, p.pot - ratingRadius), Math.min(99, p.pot + ratingRadius)];
+  report.combineUnlocked = true;
   saveGame(); render();
+  return true;
 }
 
 function interviewProspect(id) {
@@ -800,10 +803,21 @@ function interviewProspect(id) {
   if (!scoutingOpen) return false;
   const team = G.teams[G.userTeamId];
   const prospect = G.draftClass.find(candidate => candidate.id === id);
-  if (!prospect || prospect.interviewed || prospect.draftedBy !== null) return false;
+  const report = prospect && getProspectScoutingReport(G.userTeamId, id);
+  if (!prospect || !report || report.interviewed || prospect.draftedBy !== null) return false;
+  if (team.interviewsRemaining <= 0) {
+    alert("Your scouting staff has used all 15 prospect interviews.");
+    return false;
+  }
   if (team.cash < 0.5) { alert("Need $0.5M cash to conduct a prospect interview."); return false; }
   team.cash = round1(team.cash - 0.5);
-  prospect.interviewed = true;
+  team.interviewsRemaining--;
+  report.interviewed = true;
+  report.qualitativeNotes = [
+    `Football IQ: ${interviewRatingLabel(prospect.footballIQ)}`,
+    `Development: ${prospect.developmentTrait}`,
+    `Game speed: ${interviewRatingLabel(prospect.gameSpeed)}`
+  ];
   saveGame(); render();
   return true;
 }
@@ -866,7 +880,6 @@ function interviewRatingLabel(value) {
 
 function viewDraft() {
   const t = G.teams[G.userTeamId];
-  const scoutAcc = 8 - t.staff.scouting.level;
   const positions = ["ALL","QB","RB","WR","TE","OL","DL","LB","CB","S","K","P","LS"];
   const available = G.draftClass.filter(prospect => prospect.draftedBy === null);
   const list = available.filter(prospect => {
@@ -891,7 +904,7 @@ function viewDraft() {
     <div class="card">
       <div class="card-header">
         <span>${G.year + 1} Combine & Draft</span>
-        <span class="badge">Scouting Lvl ${t.staff.scouting.level}</span>
+        <span class="badge">Scouting Lvl ${t.staff.scouting.level} • Interviews ${t.interviewsRemaining}/15</span>
       </div>
       ${!scoutingOpen
         ? `<p class="sub-meta">${G.phase === "OFFSEASON" ? "Draft weekend has concluded." : "Draft scouting opens during the February re-signing window."}</p>`
@@ -935,23 +948,25 @@ function viewDraft() {
         <option value="UDFA" ${draftRoundFilter === "UDFA" ? "selected" : ""}>Undrafted prospects</option>
       </select>
       ${scoutingOpen ? list.map(p => {
-        const estOvr = p.scouted ? p.ovr : `${Math.max(50, p.ovr - scoutAcc)}-${Math.min(99, p.ovr + scoutAcc)}`;
-        const estPot = p.scouted ? p.pot : `${Math.max(55, p.pot - scoutAcc)}-${Math.min(99, p.pot + scoutAcc)}`;
+        const report = getProspectScoutingReport(G.userTeamId, p.id);
+        const estOvr = report ? report.ovrRange.join("-") : "40-89";
+        const estPot = report ? report.potRange.join("-") : "50-99";
+        const scoutingProgress = report ? report.scoutProgress : 0;
         return `
           <div class="row">
             <div>
               <div><span class="badge">${p.pos}</span> <b>#${p.consensusRank} ${p.name}</b> <span class="sub-meta">(${p.age}y)</span></div>
               <div class="sub-meta">${p.projectedRound ? `Projected Round ${p.projectedRound} • Grade ${p.draftGrade}` : `Undrafted prospect • Grade ${p.draftGrade}`}</div>
-              <div class="sub-meta">Combine: ${p.combine.forty.toFixed(2)}s 40-yard • ${p.combine.bench} bench • ${p.combine.vert}" vert • ${p.combine.shuttle.toFixed(2)}s shuttle</div>
-              <div class="sub-meta">Combine grade ${p.combine.grade} • OVR ${formatImpact(p.combine.impactOvr)} • POT ${formatImpact(p.combine.impactPot)}</div>
+              ${report && report.combineUnlocked ? `<div class="sub-meta">Combine: ${p.combine.forty.toFixed(2)}s 40-yard • ${p.combine.bench} bench • ${p.combine.vert}" vert • ${p.combine.shuttle.toFixed(2)}s shuttle</div>
+                <div class="sub-meta">Combine grade ${p.combine.grade} • OVR ${formatImpact(p.combine.impactOvr)} • POT ${formatImpact(p.combine.impactPot)}</div>` : ""}
               <div class="sub-meta">OVR: <b>${estOvr}</b> • POT: <b>${estPot}</b></div>
-              ${p.interviewed
-                ? `<div class="sub-meta">Interview: Football IQ ${interviewRatingLabel(p.footballIQ)} • Development ${p.developmentTrait} • Game speed ${interviewRatingLabel(p.gameSpeed)}</div>`
+              ${report && report.interviewed
+                ? `<div class="sub-meta">Interview: ${report.qualitativeNotes.join(" • ")}</div>`
                 : ""}
             </div>
             <div style="display:flex;flex-direction:column;gap:4px">
-              ${scoutingOpen && !p.scouted ? `<button class="sm secondary" onclick="scoutProspect('${p.id}')">Private Workout ($0.5M)</button>` : p.scouted ? `<span class="badge ovr">Scouted</span>` : ""}
-              ${scoutingOpen && !p.interviewed ? `<button class="sm secondary" onclick="interviewProspect('${p.id}')">Interview ($0.5M)</button>` : p.interviewed ? `<span class="badge">Interviewed</span>` : ""}
+              ${scoutingOpen && report && scoutingProgress < 100 ? `<button class="sm secondary" onclick="scoutProspect('${p.id}')">Private Workout (${scoutingProgress}%) ($0.5M)</button>` : report && scoutingProgress >= 100 ? `<span class="badge ovr">Fully Scouted</span>` : ""}
+              ${scoutingOpen && report && !report.interviewed && t.interviewsRemaining > 0 ? `<button class="sm secondary" onclick="interviewProspect('${p.id}')">Interview ($0.5M)</button>` : report && report.interviewed ? `<span class="badge">Interviewed</span>` : ""}
               ${userOnClock && p.draftable ? `<button class="sm success" onclick="draftProspect('${p.id}')">Draft Player</button>` : ""}
             </div>
           </div>`;

@@ -21,6 +21,15 @@ function createIndexedDB() {
           });
           return request;
         },
+        get(id) {
+          const request = {};
+          queueMicrotask(() => {
+            request.result = records.get(id);
+            if (request.onsuccess) request.onsuccess();
+            if (transaction.oncomplete) transaction.oncomplete();
+          });
+          return request;
+        },
         put(record) {
           records.set(record.id, record);
           queueMicrotask(() => { if (transaction.oncomplete) transaction.oncomplete(); });
@@ -90,7 +99,7 @@ async function createGame(initializeGame = true) {
   return context;
 }
 
-test("supports independent save slots and migrates an existing single save", async () => {
+test("supports independent save slots and imports a v2 payload from the previous storage key", async () => {
   const context = await createGame(false);
   const storage = context.testStorage;
   const run = script => vm.runInContext(script, context);
@@ -118,6 +127,195 @@ test("supports independent save slots and migrates an existing single save", asy
   const migratedSlots = await run("getSaveSlots()");
   assert.equal(migratedSlots[0].game.userTeamId, 0);
   assert.equal(storage.has("gridiron_gm_save_v1"), false);
+});
+
+test("initializes the v2 scheme, owner, staff, player, and team-specific scouting models", async () => {
+  const context = await createGame();
+  const data = JSON.parse(JSON.stringify(vm.runInContext(`
+    (() => {
+      const positions = ["QB","RB","WR","TE","OL","DL","LB","CB","S","K","P","LS"];
+      const samplePlayers = positions.map(position => genPlayer(position));
+      const team = G.teams[0];
+      const prospect = G.draftClass[0];
+      const firstReport = G.scoutingReports[0][prospect.id];
+      const secondReport = G.scoutingReports[1][prospect.id];
+      const staffNames = G.teams.flatMap(currentTeam => [
+        currentTeam.owner.name,
+        ...["hc","oc","dc","stCoord"].map(role => currentTeam.staff[role].name),
+        currentTeam.staff.headPhysio.name,
+        ...currentTeam.staff.assistantPhysios.map(member => member.name),
+        currentTeam.staff.headScout.name,
+        ...currentTeam.staff.regionalScouts.map(member => member.name)
+      ]);
+      return {
+        schemaVersion: G.schemaVersion,
+        teamCount: G.teams.length,
+        cap: getTeamCapInfo(team),
+        schemes: team.schemes,
+        owner: team.owner,
+        staffCost: getAnnualStaffCost(team.staff),
+        interviewsRemaining: team.interviewsRemaining,
+        staff: team.staff,
+        teamRecords: G.teams.map(currentTeam => ({
+          schemes: currentTeam.schemes,
+          owner: currentTeam.owner,
+          staffCost: getAnnualStaffCost(currentTeam.staff),
+          interviewsRemaining: currentTeam.interviewsRemaining,
+          staff: currentTeam.staff
+        })),
+        samplePlayers,
+        prospect,
+        scoutingReport: firstReport,
+        separateTeamReport: firstReport !== secondReport,
+        reportHasNoTrueRatings: !Object.prototype.hasOwnProperty.call(firstReport, "ovr") &&
+          !Object.prototype.hasOwnProperty.call(firstReport, "pot"),
+        fictionalStaffNames: staffNames.every(name => {
+          const [first, last] = name.split(" ");
+          return FIRST_NAMES.includes(first) && LAST_NAMES.includes(last);
+        }),
+        matchups: SCHEME_MATCHUPS
+      };
+    })()
+  `, context)));
+  assert.equal(data.schemaVersion, 2);
+  assert.equal(data.teamCount, 32);
+  assert.ok(Math.abs(data.cap.totalUsed -
+    (data.cap.activeCap + data.cap.psCap + data.cap.deadCapCurrent)) < 0.0001);
+  assert.deepEqual(Object.keys(data.schemes).sort(),
+    ["coverageSpecialty","defenseFront","offense","specialTeams"].sort());
+  assert.ok(["West Coast Zone","West Coast Spread","Air Raid","Ground and Pound","Vertical Play-Action"]
+    .includes(data.schemes.offense));
+  assert.ok(["Disguise 3-4","4-2-5 Nickel Match","Aggressive 4-3 Wide-9","Multiple Hybrid"]
+    .includes(data.schemes.defenseFront));
+  assert.ok(["Man","Zone"].includes(data.schemes.coverageSpecialty));
+  assert.ok(["Aggressive Return/Block","Field Position","Analytics Aggressive"]
+    .includes(data.schemes.specialTeams));
+  assert.ok(["Win-Now","Patient Builder","Penny Pincher","Big Spender"].includes(data.owner.archetype));
+  assert.equal(typeof data.owner.name, "string");
+  assert.ok(data.owner.patience >= 1 && data.owner.patience <= 10);
+  assert.ok(data.owner.approval >= 0 && data.owner.approval <= 100);
+  assert.ok(data.owner.annualStaffBudget >= data.staffCost);
+  assert.equal(data.interviewsRemaining, 15);
+
+  const expectedRoles = ["hc","oc","dc","stCoord"];
+  expectedRoles.forEach(role => {
+    const coach = data.staff[role];
+    assert.ok(coach.name && Number.isInteger(coach.age) && Number.isInteger(coach.rating));
+    assert.ok(coach.salary > 0 && coach.contractYears > 0 && coach.preferredScheme);
+    assert.ok(["Bellcow","Committee","Receiving"].includes(coach.personnelPrefs.rbStyle));
+    assert.ok(["Slot/YAC","Deep Threat","Possession","Physical"].includes(coach.personnelPrefs.wrPriority));
+    assert.ok(["Receiving","Blocking","Hybrid"].includes(coach.personnelPrefs.teRole));
+    assert.ok(["Man","Zone"].includes(coach.personnelPrefs.coveragePref));
+  });
+  assert.ok(data.staff.assistantPhysios.length <= 2);
+  [data.staff.headPhysio, ...data.staff.assistantPhysios].forEach(physio => {
+    assert.ok(physio.name && physio.rehabSpecialty && physio.salary > 0 && physio.contractYears > 0);
+  });
+  assert.ok(data.staff.regionalScouts.length <= 4);
+  [data.staff.headScout, ...data.staff.regionalScouts].forEach(scout => {
+    assert.ok(scout.name && scout.salary > 0 && scout.contractYears > 0);
+    assert.ok(["Southeast","Midwest","West","Northeast",null].includes(scout.assignedRegion));
+    assert.ok(["QB","RB","WR","TE","OL","DL","LB","CB","S","K","P","LS"]
+      .includes(scout.positionSpecialty));
+  });
+
+  const expectedArchetypes = {
+    QB: ["Field General","Improviser"],
+    RB: ["Elusive Runner","Bellcow Power","Receiving Back"],
+    WR: ["Slot/YAC","Deep Threat","Possession","Physical"],
+    TE: ["Receiving","Blocking","Hybrid"],
+    OL: ["Zone Blocker","Power Mauler"],
+    DL: ["Speed Rusher","Power Rusher","Run Stopper"],
+    LB: ["Man-to-Man","Zone Ballhawk","Box Enforcer","Edge Rusher"],
+    CB: ["Man-to-Man","Zone Ballhawk","Press Corner","Slot Defender"],
+    S: ["Man-to-Man","Zone Ballhawk","Box Enforcer","Deep Safety"],
+    K: ["Power Kicker","Precision Kicker","Clutch Kicker"],
+    P: ["Power Punter","Directional Punter","Hangtime Specialist"],
+    LS: ["Precision Snapper","Blocking Snapper","Veteran Snapper"]
+  };
+  data.samplePlayers.forEach(player => {
+    assert.ok(expectedArchetypes[player.pos].includes(player.archetype));
+    assert.equal(player.xp, 0);
+    assert.equal(player.skillPoints, 0);
+    assert.ok(Object.keys(player.archetypeBuckets).length >= 3 &&
+      Object.keys(player.archetypeBuckets).length <= 4);
+    assert.ok(Object.values(player.archetypeBuckets).every(tier => tier === 0));
+    assert.ok(player.hiddenTraits.every(trait =>
+      ["ChipOnShoulder","OffFieldBaggage","WorkoutWarrior","HighMotor","InjuryProne"].includes(trait)));
+    assert.deepEqual(player.injury, {
+      type: null, weeksRemaining: 0, severity: "Healthy", playingThrough: false
+    });
+  });
+  assert.deepEqual(Object.keys(data.scoutingReport).sort(),
+    ["combineUnlocked","interviewed","medicalUnlocked","ovrRange","potRange","qualitativeNotes","scoutProgress"].sort());
+  assert.deepEqual(data.scoutingReport.ovrRange, [40,89]);
+  assert.deepEqual(data.scoutingReport.potRange, [50,99]);
+  assert.equal(data.scoutingReport.scoutProgress, 0);
+  assert.equal(data.separateTeamReport, true);
+  assert.equal(data.reportHasNoTrueRatings, true);
+  assert.equal(data.fictionalStaffNames, true);
+  assert.ok(data.prospect && !Object.prototype.hasOwnProperty.call(data.prospect, "scouted") &&
+    !Object.prototype.hasOwnProperty.call(data.prospect, "interviewed"));
+  assert.ok(data.matchups.offenseVsFront["Air Raid"].strongAgainst.length);
+  assert.ok(data.matchups.defenseFrontVsOffense["4-2-5 Nickel Match"].weakAgainst.length);
+  assert.ok(data.matchups.offenseVsFront["Ground and Pound"].positionalStatWeights.RB);
+  data.teamRecords.forEach(team => {
+    assert.ok(["West Coast Zone","West Coast Spread","Air Raid","Ground and Pound","Vertical Play-Action"]
+      .includes(team.schemes.offense));
+    assert.ok(["Disguise 3-4","4-2-5 Nickel Match","Aggressive 4-3 Wide-9","Multiple Hybrid"]
+      .includes(team.schemes.defenseFront));
+    assert.ok(["Man","Zone"].includes(team.schemes.coverageSpecialty));
+    assert.ok(["Aggressive Return/Block","Field Position","Analytics Aggressive"]
+      .includes(team.schemes.specialTeams));
+    assert.ok(["Win-Now","Patient Builder","Penny Pincher","Big Spender"].includes(team.owner.archetype));
+    assert.ok(team.owner.annualStaffBudget >= team.staffCost);
+    assert.equal(team.interviewsRemaining, 15);
+    ["hc","oc","dc","stCoord"].forEach(role => {
+      const coach = team.staff[role];
+      assert.ok(coach.name && Number.isInteger(coach.age) && Number.isInteger(coach.rating));
+      assert.ok(coach.salary > 0 && coach.contractYears > 0 && coach.preferredScheme);
+      assert.ok(coach.personnelPrefs && ["Man","Zone"].includes(coach.personnelPrefs.coveragePref));
+    });
+    assert.ok(team.staff.assistantPhysios.length <= 2);
+    assert.ok(team.staff.regionalScouts.length <= 4);
+  });
+});
+
+test("discards saves without schema v2 and preserves valid v2 save slots", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  const savedV2 = JSON.parse(JSON.stringify((await run("getSaveSlots()"))[0].game));
+  const liveGameBeforeLoadAttempt = JSON.parse(JSON.stringify(run("G")));
+  const alternateV2 = JSON.parse(JSON.stringify(savedV2));
+  alternateV2.week = 2;
+  context.alternateV2 = alternateV2;
+  const importResult = JSON.parse(JSON.stringify(await run("importV2SaveIntoEmptySlot(alternateV2)")));
+  assert.equal(importResult.imported, false);
+  assert.deepEqual(importResult.game, savedV2,
+    "a v2 save that appears before import must not be overwritten");
+  await run("discardSaveSlotIfObsolete(1)");
+
+  const obsoleteSave = { year: 2019, teams: [], userTeamId: 7 };
+  context.obsoleteSave = obsoleteSave;
+  await run("putSaveSlot(3, obsoleteSave)");
+  context.testStorage.set("gridiron_gm_save_v1", JSON.stringify(obsoleteSave));
+
+  await run("loadSaveSlot(3)");
+  const slots = await run("getSaveSlots()");
+  assert.equal(slots[0].game.schemaVersion, 2);
+  assert.equal(slots[0].game.userTeamId, savedV2.userTeamId);
+  assert.deepEqual(JSON.parse(JSON.stringify(slots[0].game)), savedV2);
+  assert.equal(slots[2].game, null);
+  assert.equal(context.testStorage.has("gridiron_gm_save_v1"), false);
+  assert.deepEqual(JSON.parse(JSON.stringify(run("G"))), liveGameBeforeLoadAttempt);
+
+  const emptyContext = await createGame(false);
+  const emptyRun = script => vm.runInContext(script, emptyContext);
+  emptyContext.testStorage.set("gridiron_gm_save_v1", JSON.stringify(savedV2));
+  const importedSlots = await emptyRun("getSaveSlots()");
+  assert.equal(importedSlots[0].game.schemaVersion, 2);
+  assert.equal(importedSlots[0].game.userTeamId, savedV2.userTeamId);
+  assert.equal(emptyContext.testStorage.has("gridiron_gm_save_v1"), false);
 });
 
 test("generates round-based prospects with combine-driven ratings and rare late gems", async () => {
@@ -558,11 +756,18 @@ test("CPU trades up for a falling elite prospect when chart value and positional
 test("prospect interviews reveal football IQ, development, and game-speed reports", async () => {
   const context = await createGame();
   const prospectId = vm.runInContext("G.draftClass[0].id", context);
+  const userTeamId = vm.runInContext("G.userTeamId", context);
   const cashBefore = vm.runInContext("G.teams[G.userTeamId].cash", context);
   vm.runInContext("G.phase = 'OFFSEASON'; G.offseasonStage = 'FREE_AGENCY'", context);
 
+  assert.equal(vm.runInContext(`scoutProspect(${JSON.stringify(prospectId)})`, context), true);
   assert.equal(vm.runInContext(`interviewProspect(${JSON.stringify(prospectId)})`, context), true);
-  assert.equal(vm.runInContext("G.teams[G.userTeamId].cash", context), cashBefore - 0.5);
+  assert.equal(vm.runInContext("G.teams[G.userTeamId].cash", context), cashBefore - 1.0);
+  assert.equal(vm.runInContext("G.teams[G.userTeamId].interviewsRemaining", context), 14);
+  assert.equal(vm.runInContext(`getProspectScoutingReport(${userTeamId}, ${JSON.stringify(prospectId)}).combineUnlocked`, context), true);
+  assert.equal(vm.runInContext(`getProspectScoutingReport(${userTeamId}, ${JSON.stringify(prospectId)}).interviewed`, context), true);
+  assert.equal(vm.runInContext(`getProspectScoutingReport(0, ${JSON.stringify(prospectId)}).interviewed`, context), false);
+  assert.equal(vm.runInContext(`G.draftClass.find(p => p.id === ${JSON.stringify(prospectId)}).interviewed`, context), undefined);
   const board = vm.runInContext("viewDraft()", context);
   assert.match(board, /Football IQ/);
   assert.match(board, /Development/);
@@ -761,74 +966,34 @@ test("previews negotiation cap and positional value and accumulates career stats
   assert.deepEqual(careerTotals.afterSecondSeason, { games: 33, penalties: 6, penYds: 45 });
 });
 
-test("migrates completed-season player stats into career totals for existing saves", async () => {
+test("loads v2 saves without changing player data or draft-pick ownership", async () => {
   const context = await createGame();
   const run = script => vm.runInContext(script, context);
-  const legacyGame = JSON.parse(JSON.stringify(run("G")));
-  legacyGame.phase = "OFFSEASON";
-  legacyGame.year = 2025;
-  const player = legacyGame.teams[legacyGame.userTeamId].roster[0];
-  delete player.careerStats;
-  delete player.careerStatsLastAddedYear;
-  delete player.lastSeasonYear;
+  const v2Game = JSON.parse(JSON.stringify(run("G")));
+  const player = v2Game.teams[v2Game.userTeamId].roster[0];
   player.stats.games = 17;
   player.stats.penalties = 5;
   player.stats.penYds = 40;
-  context.legacyGame = legacyGame;
-  await run("putSaveSlot(1, legacyGame)");
+  player.careerStats.games = 31;
+  player.careerStats.penalties = 8;
+  const pick = {
+    year: 2027, round: 1, pick: 1, overall: 1,
+    teamId: 7, originalTeamId: 0, origTeamId: 0,
+    currentTeamId: 7, playerId: null
+  };
+  v2Game.draftPicks = [pick];
+  context.v2Game = v2Game;
+  await run("putSaveSlot(1, v2Game)");
   await run("loadSaveSlot(1)");
 
-  const migratedPlayer = run(`G.teams[G.userTeamId].roster[0]`);
-  assert.equal(migratedPlayer.careerStats.games, 17);
-  assert.equal(migratedPlayer.careerStats.penalties, 5);
-  assert.equal(migratedPlayer.careerStats.penYds, 40);
-  assert.equal(migratedPlayer.careerStatsLastAddedYear, 2025);
-  assert.equal(migratedPlayer.lastSeasonYear, 2025);
-  assert.equal(run("G.offseasonStage"), "DRAFT",
-    "existing offseason saves should resume with the draft window open");
-  assert.equal(run("G.draftPicks.length"), 224,
-    "legacy offseason saves should receive a complete draft order");
-
-  const legacyDecisionGame = JSON.parse(JSON.stringify(legacyGame));
-  legacyDecisionGame.phase = "CONTRACT_DECISIONS";
-  legacyDecisionGame.offseasonStage = undefined;
-  legacyDecisionGame.draftClass = [];
-  context.legacyDecisionGame = legacyDecisionGame;
-  await run("putSaveSlot(2, legacyDecisionGame)");
-  await run("loadSaveSlot(2)");
-  assert.equal(run("G.offseasonStage"), "RESIGNING",
-    "existing contract-decision saves should resume in the re-signing window");
-  assert.ok(run("G.draftClass.length") > 0,
-    "legacy contract-decision saves should get the upcoming draft class for scouting");
-});
-
-test("migrates legacy draft-pick ownership without losing traded pick origins", async () => {
-  const context = await createGame();
-  const run = script => vm.runInContext(script, context);
-  const legacyGame = JSON.parse(JSON.stringify(run("G")));
-  legacyGame.phase = "OFFSEASON";
-  legacyGame.offseasonStage = "DRAFT";
-  legacyGame.year = 2025;
-  legacyGame.draftYear = 2026;
-  legacyGame.draftPickIdx = 0;
-  legacyGame.draftClass = run("genDraftClass(2026)");
-  legacyGame.draftPicks = Array.from({ length: 224 }, (_, index) => {
-    const round = Math.floor(index / 32) + 1;
-    const pick = index % 32 + 1;
-    return {
-      year: 2026, round, pick, overall: index + 1,
-      teamId: round === 1 && pick === 1 ? 30 : pick - 1,
-      originalTeamId: round === 1 && pick === 1 ? 0 : pick - 1,
-      playerId: null
-    };
-  });
-  context.legacyDraftGame = legacyGame;
-  await run("putSaveSlot(3, legacyDraftGame)");
-  await run("loadSaveSlot(3)");
-
+  assert.equal(run("G.schemaVersion"), 2);
+  assert.equal(run("G.teams[G.userTeamId].roster[0].stats.games"), 17);
+  assert.equal(run("G.teams[G.userTeamId].roster[0].careerStats.games"), 31);
+  assert.equal(run("G.teams[G.userTeamId].roster[0].careerStats.penalties"), 8);
   assert.equal(run("G.draftPicks[0].originalTeamId"), 0);
-  assert.equal(run("G.draftPicks[0].currentTeamId"), 30);
-  assert.equal(run("G.draftPicks[0].teamId"), 30);
+  assert.equal(run("G.draftPicks[0].origTeamId"), 0);
+  assert.equal(run("G.draftPicks[0].currentTeamId"), 7);
+  assert.equal(run("G.draftPicks[0].teamId"), 7);
 });
 
 test("generates realistic passing and rushing volume across a 17-game season", async () => {

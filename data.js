@@ -1,4 +1,4 @@
-const FICTIONAL_IDENTITY_VERSION = 2;
+const SCHEMA_VERSION = 2;
 const TEAMS_DATA = [
   { city:"Alder Bay", name:"Arrows", abbr:"ABY", conf:"Federal", div:"East", mkt:1.1, primary:"#2E7D32", secondary:"#DCE775" },
   { city:"Crownvale", name:"Kings", abbr:"CVL", conf:"Federal", div:"East", mkt:1.4, primary:"#6A1B9A", secondary:"#F2C94C" },
@@ -44,52 +44,71 @@ const PLAYER_STAT_KEYS = ["games","passAtt","passCmp","passYds","passTD","ints",
 const FIRST_NAMES = ["Alden","Bran","Caius","Corven","Dael","Emric","Fen","Garrick","Hollis","Iven","Joric","Kael","Lennox","Marek","Nolan","Orin","Perrin","Quill","Riven","Silas","Tavian","Ulric","Vesper","Wilder","Xander","Yoren","Zane","Zevin"];
 const LAST_NAMES = ["Arden","Blackthorn","Brightwell","Calder","Dunmar","Everett","Fairwind","Gale","Hawthorne","Iverson","Jaxley","Kestrel","Larkspur","Marlow","North","Oakley","Pryce","Quarry","Redmond","Stonefield","Talis","Vale","Weston","Whitlock","York","Zander"];
 const generateFictionalName = () => `${pick(FIRST_NAMES)} ${pick(LAST_NAMES)}`;
-
-function migrateFictionalIdentity(game) {
-  if (!game || !Array.isArray(game.teams)) return game;
-  if (game.fictionalIdentityVersion >= FICTIONAL_IDENTITY_VERSION) return game;
-  game.fictionalIdentityVersion = FICTIONAL_IDENTITY_VERSION;
-  const migratedPlayerNames = new Map();
-  const migratePlayerName = player => {
-    if (!player) return;
-    if (player.id && migratedPlayerNames.has(player.id)) {
-      player.name = migratedPlayerNames.get(player.id);
-      return;
+const TEAM_SCHEMES = {
+  offense: ["West Coast Zone","West Coast Spread","Air Raid","Ground and Pound","Vertical Play-Action"],
+  defenseFront: ["Disguise 3-4","4-2-5 Nickel Match","Aggressive 4-3 Wide-9","Multiple Hybrid"],
+  coverageSpecialty: ["Man","Zone"],
+  specialTeams: ["Aggressive Return/Block","Field Position","Analytics Aggressive"]
+};
+const SCHEME_MATCHUPS = {
+  offenseVsFront: {
+    "West Coast Zone": {
+      strongAgainst: ["Aggressive 4-3 Wide-9"],
+      weakAgainst: ["Disguise 3-4"],
+      positionalStatWeights: { QB: { awareness: 0.35, technique: 0.35, ovr: 0.30 }, RB: { technique: 0.40, awareness: 0.30, ovr: 0.30 }, OL: { technique: 0.45, discipline: 0.25, ovr: 0.30 } }
+    },
+    "West Coast Spread": {
+      strongAgainst: ["Disguise 3-4"],
+      weakAgainst: ["4-2-5 Nickel Match"],
+      positionalStatWeights: { QB: { awareness: 0.35, technique: 0.40, ovr: 0.25 }, WR: { technique: 0.35, awareness: 0.30, ovr: 0.35 }, RB: { awareness: 0.35, technique: 0.30, ovr: 0.35 } }
+    },
+    "Air Raid": {
+      strongAgainst: ["Multiple Hybrid"],
+      weakAgainst: ["4-2-5 Nickel Match"],
+      positionalStatWeights: { QB: { awareness: 0.30, technique: 0.45, ovr: 0.25 }, WR: { technique: 0.40, awareness: 0.30, ovr: 0.30 }, OL: { technique: 0.45, discipline: 0.20, ovr: 0.35 } }
+    },
+    "Ground and Pound": {
+      strongAgainst: ["4-2-5 Nickel Match"],
+      weakAgainst: ["Aggressive 4-3 Wide-9"],
+      positionalStatWeights: { RB: { ovr: 0.35, technique: 0.35, awareness: 0.30 }, OL: { technique: 0.35, discipline: 0.25, ovr: 0.40 }, TE: { technique: 0.35, awareness: 0.30, ovr: 0.35 } }
+    },
+    "Vertical Play-Action": {
+      strongAgainst: ["Disguise 3-4"],
+      weakAgainst: ["Multiple Hybrid"],
+      positionalStatWeights: { QB: { awareness: 0.30, technique: 0.40, ovr: 0.30 }, WR: { ovr: 0.40, technique: 0.35, awareness: 0.25 }, RB: { awareness: 0.35, technique: 0.35, ovr: 0.30 } }
     }
-    const name = generateFictionalName();
-    if (player.id) migratedPlayerNames.set(player.id, name);
-    player.name = name;
-  };
-  game.teams.forEach((team, teamId) => {
-    const identity = TEAMS_DATA[teamId];
-    if (!identity) return;
-    team.city = identity.city;
-    team.name = identity.name;
-    team.abbr = identity.abbr;
-    team.conf = identity.conf;
-    team.div = identity.div;
-    team.primary = identity.primary;
-    team.secondary = identity.secondary;
-    team.marketSize = identity.mkt;
-    if (team.stadium) team.stadium.name = `${identity.city} ${identity.name} Arena`;
-    if (team.staff) {
-      ["hc","oc","dc"].forEach(role => {
-        if (team.staff[role]) team.staff[role].name = generateFictionalName();
-      });
-    }
-    (team.roster || []).forEach(migratePlayerName);
-  });
-  (game.freeAgents || []).forEach(migratePlayerName);
-  (game.draftClass || []).forEach(migratePlayerName);
-  (game.draftHistory || []).forEach(selection => {
-    if (selection.playerId && migratedPlayerNames.has(selection.playerId)) {
-      selection.playerName = migratedPlayerNames.get(selection.playerId);
-    } else {
-      selection.playerName = generateFictionalName();
-    }
-  });
-  return game;
-}
+  },
+  defenseFrontVsOffense: {
+    "Disguise 3-4": { strongAgainst: ["West Coast Zone"], weakAgainst: ["West Coast Spread","Vertical Play-Action"] },
+    "4-2-5 Nickel Match": { strongAgainst: ["West Coast Spread","Air Raid"], weakAgainst: ["Ground and Pound"] },
+    "Aggressive 4-3 Wide-9": { strongAgainst: ["Ground and Pound"], weakAgainst: ["West Coast Zone"] },
+    "Multiple Hybrid": { strongAgainst: ["Vertical Play-Action"], weakAgainst: ["Air Raid"] }
+  },
+  defensivePositionalStatWeights: {
+    DL: { technique: 0.40, discipline: 0.25, ovr: 0.35 },
+    LB: { awareness: 0.35, technique: 0.30, ovr: 0.35 },
+    CB: { awareness: 0.40, technique: 0.35, ovr: 0.25 },
+    S: { awareness: 0.45, technique: 0.30, ovr: 0.25 }
+  }
+};
+const POSITION_ARCHETYPES = {
+  QB: { archetypes: ["Field General","Improviser"], buckets: ["accuracy","armStrength","pocketPresence","mobility"] },
+  RB: { archetypes: ["Elusive Runner","Bellcow Power","Receiving Back"], buckets: ["elusiveness","power","vision","receiving"] },
+  WR: { archetypes: ["Slot/YAC","Deep Threat","Possession","Physical"], buckets: ["routeRunning","hands","speed","physicality"] },
+  TE: { archetypes: ["Receiving","Blocking","Hybrid"], buckets: ["routeRunning","hands","blocking","physicality"] },
+  OL: { archetypes: ["Zone Blocker","Power Mauler"], buckets: ["passBlocking","runBlocking","agility","power"] },
+  DL: { archetypes: ["Speed Rusher","Power Rusher","Run Stopper"], buckets: ["speedRush","powerRush","runDefense","technique"] },
+  LB: { archetypes: ["Man-to-Man","Zone Ballhawk","Box Enforcer","Edge Rusher"], buckets: ["manCoverage","zoneCoverage","runDefense","passRush"] },
+  CB: { archetypes: ["Man-to-Man","Zone Ballhawk","Press Corner","Slot Defender"], buckets: ["manCoverage","zoneCoverage","press","ballSkills"] },
+  S: { archetypes: ["Man-to-Man","Zone Ballhawk","Box Enforcer","Deep Safety"], buckets: ["manCoverage","zoneCoverage","runSupport","ballSkills"] },
+  K: { archetypes: ["Power Kicker","Precision Kicker","Clutch Kicker"], buckets: ["kickPower","accuracy","consistency"] },
+  P: { archetypes: ["Power Punter","Directional Punter","Hangtime Specialist"], buckets: ["puntPower","accuracy","hangtime"] },
+  LS: { archetypes: ["Precision Snapper","Blocking Snapper","Veteran Snapper"], buckets: ["snapAccuracy","blocking","awareness"] }
+};
+const HIDDEN_TRAITS = ["ChipOnShoulder","OffFieldBaggage","WorkoutWarrior","HighMotor","InjuryProne"];
+const OWNER_ARCHETYPES = ["Win-Now","Patient Builder","Penny Pincher","Big Spender"];
+const STAFF_REGIONS = ["Southeast","Midwest","West","Northeast"];
+const POSITION_SPECIALTIES = ["QB","RB","WR","TE","OL","DL","LB","CB","S","K","P","LS"];
 
 let G = null;
 let activeSaveSlotId = null;
@@ -103,6 +122,145 @@ const createEmptyPlayerStats = () => PLAYER_STAT_KEYS.reduce((stats, key) => {
   stats[key] = 0;
   return stats;
 }, {});
+
+function createArchetypeBuckets(pos) {
+  const archetype = POSITION_ARCHETYPES[pos];
+  return archetype.buckets.reduce((buckets, bucket) => {
+    buckets[bucket] = 0;
+    return buckets;
+  }, {});
+}
+
+function createPersonnelPreferences() {
+  return {
+    rbStyle: pick(["Bellcow","Committee","Receiving"]),
+    wrPriority: pick(["Slot/YAC","Deep Threat","Possession","Physical"]),
+    teRole: pick(["Receiving","Blocking","Hybrid"]),
+    coveragePref: pick(["Man","Zone"])
+  };
+}
+
+function createCoachStaff(role) {
+  const roleOptions = {
+    hc: { rating: [65,88], salary: [5.5,8.0], schemes: TEAM_SCHEMES.offense },
+    oc: { rating: [62,86], salary: [2.0,4.0], schemes: TEAM_SCHEMES.offense },
+    dc: { rating: [62,86], salary: [2.0,4.0], schemes: TEAM_SCHEMES.defenseFront },
+    stCoord: { rating: [60,84], salary: [1.2,2.5], schemes: TEAM_SCHEMES.specialTeams }
+  };
+  const options = roleOptions[role];
+  return {
+    name: generateFictionalName(),
+    age: rand(35, 68),
+    rating: rand(options.rating[0], options.rating[1]),
+    salary: round1(rand(options.salary[0] * 10, options.salary[1] * 10) / 10),
+    contractYears: rand(1, 5),
+    preferredScheme: pick(options.schemes),
+    personnelPrefs: createPersonnelPreferences()
+  };
+}
+
+function createMedicalStaff(rehabSpecialty) {
+  return {
+    name: generateFictionalName(),
+    age: rand(28, 65),
+    rating: rand(55, 90),
+    salary: round1(rand(8, 24) / 10),
+    contractYears: rand(1, 4),
+    rehabSpecialty: rehabSpecialty || pick(["Soft Tissue","Orthopedic","Neuro","General"])
+  };
+}
+
+function createScoutStaff(assignedRegion) {
+  return {
+    name: generateFictionalName(),
+    age: rand(25, 68),
+    rating: rand(50, 92),
+    salary: round1(rand(5, 16) / 10),
+    contractYears: rand(1, 4),
+    assignedRegion: assignedRegion === undefined ? null : assignedRegion,
+    positionSpecialty: pick(POSITION_SPECIALTIES)
+  };
+}
+
+function createTeamStaff() {
+  const regionalScouts = [];
+  const regionCount = rand(2, 4);
+  const regions = STAFF_REGIONS.slice().sort(() => Math.random() - 0.5);
+  for (let index = 0; index < regionCount; index++) {
+    regionalScouts.push(createScoutStaff(regions[index]));
+  }
+  return {
+    hc: createCoachStaff("hc"),
+    oc: createCoachStaff("oc"),
+    dc: createCoachStaff("dc"),
+    stCoord: createCoachStaff("stCoord"),
+    headPhysio: createMedicalStaff(),
+    assistantPhysios: Array.from({ length: rand(1, 2) }, () => createMedicalStaff()),
+    headScout: createScoutStaff(null),
+    regionalScouts,
+    scouting: { level: 2, budget: 3.0 }
+  };
+}
+
+function getAnnualStaffCost(staff) {
+  const employees = [
+    staff.hc, staff.oc, staff.dc, staff.stCoord, staff.headPhysio, staff.headScout,
+    ...(staff.assistantPhysios || []), ...(staff.regionalScouts || [])
+  ];
+  return round1(employees.reduce((total, employee) => total + employee.salary, 0) +
+    staff.scouting.budget);
+}
+
+function createTeamSchemes() {
+  return {
+    offense: pick(TEAM_SCHEMES.offense),
+    defenseFront: pick(TEAM_SCHEMES.defenseFront),
+    coverageSpecialty: pick(TEAM_SCHEMES.coverageSpecialty),
+    specialTeams: pick(TEAM_SCHEMES.specialTeams)
+  };
+}
+
+function createTeamOwner(staff) {
+  return {
+    name: generateFictionalName(),
+    archetype: pick(OWNER_ARCHETYPES),
+    patience: rand(1, 10),
+    approval: rand(45, 85),
+    annualStaffBudget: round1(getAnnualStaffCost(staff) + rand(50, 120) / 10)
+  };
+}
+
+function getScoutingReportTemplate() {
+  return {
+    scoutProgress: 0,
+    ovrRange: [40, 89],
+    potRange: [50, 99],
+    combineUnlocked: false,
+    medicalUnlocked: false,
+    interviewed: false,
+    qualitativeNotes: []
+  };
+}
+
+function createScoutingReports(teams, prospects) {
+  return teams.reduce((reportsByTeam, team) => {
+    reportsByTeam[team.id] = prospects.reduce((teamReports, prospect) => {
+      teamReports[prospect.id] = getScoutingReportTemplate();
+      return teamReports;
+    }, {});
+    return reportsByTeam;
+  }, {});
+}
+
+function initializeScoutingReports() {
+  G.scoutingReports = createScoutingReports(G.teams, G.draftClass);
+  G.teams.forEach(team => { team.interviewsRemaining = 15; });
+}
+
+function getProspectScoutingReport(teamId, prospectId) {
+  if (!G || !G.scoutingReports || !G.scoutingReports[teamId]) return null;
+  return G.scoutingReports[teamId][prospectId] || null;
+}
 
 function getPlayerMarketAav(player) {
   const positionValue = POSITION_MARKET_AAV[player.pos] || 2;
@@ -128,6 +286,8 @@ function getPlayerPreferences(player) {
 
 function genPlayer(pos, isRookie = false, tier = "depth") {
   const age = isRookie ? rand(21, 23) : rand(22, 33);
+  const archetype = POSITION_ARCHETYPES[pos];
+  if (!archetype) throw new Error(`Unknown player position "${pos}".`);
   let baseOvr = tier === "star" ? rand(84, 93) : tier === "starter" ? rand(73, 81) : rand(58, 71);
   if (isRookie) baseOvr = rand(56, 79);
   const pot = Math.min(99, baseOvr + (age <= 24 ? rand(6, 20) : age <= 27 ? rand(1, 7) : 0));
@@ -149,6 +309,12 @@ function genPlayer(pos, isRookie = false, tier = "depth") {
     discipline: rand(45, 95),
     technique: rand(45, 95),
     awareness: rand(45, 95),
+    archetype: pick(archetype.archetypes),
+    xp: 0,
+    skillPoints: 0,
+    archetypeBuckets: createArchetypeBuckets(pos),
+    hiddenTraits: HIDDEN_TRAITS.filter(() => Math.random() < 0.1),
+    injury: { type: null, weeksRemaining: 0, severity: "Healthy", playingThrough: false },
     preferences: { winning: rand(0, 100), role: rand(0, 100), market: rand(0, 100), loyalty: rand(0, 100), basePay: rand(0, 100) },
     squad: "ACTIVE",
     contract: { yearsLeft: yrs, baseSalary: baseSal, proratedBonus: bonusPerYr, originalYears: yrs },
@@ -267,8 +433,6 @@ function genDraftProspect(year, projectedRound, projectedPick) {
   prospect.draftGrade = consensusGrade;
   prospect.lateRoundGem = isLateRoundGem;
   prospect.draftedBy = null;
-  prospect.scouted = false;
-  prospect.interviewed = false;
   prospect.combine = combine;
   const rookieAav = round1(Math.max(0.9, 0.9 + (ovr - 55) * 0.12));
   prospect.contract = {
@@ -615,19 +779,18 @@ function initNewLeague(userTeamIdx = 31) {
       roster.push(p);
     });
 
+    const staff = createTeamStaff();
     return {
       id: idx, city: t.city, name: t.name, abbr: t.abbr, conf: t.conf, div: t.div,
       marketSize: t.mkt, primary: t.primary, secondary: t.secondary,
       wins: 0, losses: 0, pf: 0, pa: 0,
       cash: 85.0, rolloverCap: round1(rand(4, 15)),
       deadCapCurrent: 0, deadCapNext: 0,
+      schemes: createTeamSchemes(),
+      owner: createTeamOwner(staff),
+      interviewsRemaining: 15,
       stadium: { name: t.city + " " + t.name + " Arena", capacity: Math.round(62000 + t.mkt * 6000), tier: 1 },
-      staff: {
-        hc: { name: pick(FIRST_NAMES)+" "+pick(LAST_NAMES), rating: rand(65,88), salary: 6.5 },
-        oc: { name: pick(FIRST_NAMES)+" "+pick(LAST_NAMES), rating: rand(62,86), salary: 2.5 },
-        dc: { name: pick(FIRST_NAMES)+" "+pick(LAST_NAMES), rating: rand(62,86), salary: 2.5 },
-        scouting: { level: 2, budget: 3.0 }
-      },
+      staff,
       roster,
       draftPicks: [1,2,3,4,5,6,7].map(round => ({
         year: 2027, round, pick: idx + 1, originalTeamId: idx,
@@ -637,8 +800,8 @@ function initNewLeague(userTeamIdx = 31) {
   });
 
   G = {
+    schemaVersion: SCHEMA_VERSION,
     year: 2026, week: 1, phase: "REGULAR", userTeamId: userTeamIdx,
-    fictionalIdentityVersion: FICTIONAL_IDENTITY_VERSION,
     offseasonStage: null,
     scheduleRulesVersion: SCHEDULE_RULES_VERSION,
     playoffs: null, champions: [], freeAgents: [],
@@ -647,8 +810,10 @@ function initNewLeague(userTeamIdx = 31) {
     teams, schedule: generateSchedule(teams),
     lastWeekLogs: [], draftClass: genDraftClass(2026), draftPickIdx: 0,
     draftYear: null, draftPicks: [], draftHistory: [], draftTradeHistory: [], draftTradeOffers: [],
+    scoutingReports: {},
     news: ["2026 Season Ready! Manage your 53-man active roster, 16-man practice squad, cap rollover, and stadium revenue."]
   };
+  G.scoutingReports = createScoutingReports(G.teams, G.draftClass);
   return saveGame();
 }
 
@@ -709,32 +874,84 @@ function putSaveSlot(slotId, game) {
   }));
 }
 
+function isV2SavePayload(game) {
+  return Boolean(game && typeof game === "object" && game.schemaVersion === SCHEMA_VERSION);
+}
+
+function discardSaveSlotIfObsolete(slotId) {
+  return openSaveDatabase().then(database => new Promise((resolve, reject) => {
+    const transaction = database.transaction(SAVE_OBJECT_STORE, "readwrite");
+    const store = transaction.objectStore(SAVE_OBJECT_STORE);
+    const request = store.get(slotId);
+    request.onsuccess = () => {
+      const record = request.result;
+      if (record && record.game !== null && typeof record.game !== "undefined" &&
+          !isV2SavePayload(record.game)) {
+        store.delete(slotId);
+      }
+    };
+    request.onerror = () => reject(request.error || new Error(`Unable to inspect franchise slot ${slotId}.`));
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = () => reject(transaction.error || new Error(`Unable to reset obsolete franchise slot ${slotId}.`));
+    transaction.onabort = () => reject(transaction.error || new Error(`Resetting obsolete franchise slot ${slotId} was aborted.`));
+  }));
+}
+
+function importV2SaveIntoEmptySlot(game) {
+  return openSaveDatabase().then(database => new Promise((resolve, reject) => {
+    const transaction = database.transaction(SAVE_OBJECT_STORE, "readwrite");
+    const store = transaction.objectStore(SAVE_OBJECT_STORE);
+    const request = store.get(1);
+    let imported = false;
+    let existingGame = null;
+    request.onsuccess = () => {
+      const existing = request.result;
+      if (existing && isV2SavePayload(existing.game)) {
+        existingGame = existing.game;
+      } else {
+        imported = true;
+        store.put({ id: 1, game });
+      }
+    };
+    request.onerror = () => reject(request.error || new Error("Unable to inspect franchise slot 1 before importing the v2 save."));
+    transaction.oncomplete = () => resolve({ imported, game: imported ? game : existingGame });
+    transaction.onerror = () => reject(transaction.error || new Error("Unable to import the v2 franchise save."));
+    transaction.onabort = () => reject(transaction.error || new Error("Importing the v2 franchise save was aborted."));
+  }));
+}
+
 function getSaveSlots() {
-  return openSaveDatabase().then(database => readSaveRecords(database)).then(records => {
-    records.forEach(record => {
-      if (record.game) migrateFictionalIdentity(record.game);
-    });
-    const slots = Array.from({ length: MAX_SAVE_SLOTS }, (_, index) => {
-      const savedSlot = records.find(record => record.id === index + 1);
-      return { id: index + 1, game: savedSlot ? savedSlot.game : null };
-    });
-    const migrationWrites = records
-      .filter(record => record.game && record.game.fictionalIdentityVersion === FICTIONAL_IDENTITY_VERSION)
-      .map(record => putSaveSlot(record.id, record.game));
-    const legacySave = localStorage.getItem("gridiron_gm_save_v1");
-    if (!legacySave) return Promise.all(migrationWrites).then(() => slots);
-    if (slots[0].game) {
-      localStorage.removeItem("gridiron_gm_save_v1");
-      return Promise.all(migrationWrites).then(() => slots);
-    }
-    const legacyGame = JSON.parse(legacySave);
-    migrateFictionalIdentity(legacyGame);
-    return putSaveSlot(1, legacyGame).then(() => {
-      localStorage.removeItem("gridiron_gm_save_v1");
-      slots[0].game = legacyGame;
-      return slots;
-    });
-  });
+  return openSaveDatabase().then(database => readSaveRecords(database).then(records => {
+    const obsoleteRecords = records.filter(record =>
+      record.game !== null && typeof record.game !== "undefined" &&
+      !isV2SavePayload(record.game));
+    return Promise.all(obsoleteRecords.map(record => discardSaveSlotIfObsolete(record.id)))
+      .then(() => readSaveRecords(database))
+      .then(currentRecords => {
+        const slots = Array.from({ length: MAX_SAVE_SLOTS }, (_, index) => {
+          const savedSlot = currentRecords.find(record => record.id === index + 1);
+          return { id: index + 1, game: savedSlot ? savedSlot.game : null };
+        });
+        const legacySave = localStorage.getItem("gridiron_gm_save_v1");
+        if (legacySave === null) return slots;
+        let legacyGame;
+        try {
+          legacyGame = JSON.parse(legacySave);
+        } catch (error) {
+          localStorage.removeItem("gridiron_gm_save_v1");
+          return slots;
+        }
+        if (!isV2SavePayload(legacyGame) || slots[0].game) {
+          localStorage.removeItem("gridiron_gm_save_v1");
+          return slots;
+        }
+        return importV2SaveIntoEmptySlot(legacyGame).then(result => {
+          localStorage.removeItem("gridiron_gm_save_v1");
+          slots[0].game = result.game;
+          return slots;
+        });
+      });
+  }));
 }
 
 function deleteSaveSlotData(slotId) {
@@ -749,6 +966,9 @@ function deleteSaveSlotData(slotId) {
 
 function saveGame() {
   if (activeSaveSlotId === null) throw new Error("Select a save slot before saving the game.");
+  if (!G || G.schemaVersion !== SCHEMA_VERSION) {
+    throw new Error(`Cannot save a franchise without schema version ${SCHEMA_VERSION}.`);
+  }
   const snapshot = JSON.parse(JSON.stringify(G));
   const write = saveWriteQueue.then(() => putSaveSlot(activeSaveSlotId, snapshot));
   saveWriteQueue = write.then(() => undefined, () => undefined);

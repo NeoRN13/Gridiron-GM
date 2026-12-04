@@ -571,6 +571,7 @@ function beginContractDecisions() {
   G.offseasonStage = "RESIGNING";
   G.week = 23;
   G.draftClass = genDraftClass(G.year + 1);
+  initializeScoutingReports();
   G.draftPickIdx = 0;
 }
 
@@ -1121,7 +1122,7 @@ function processSeasonRolloverAndCap() {
     t.deadCapCurrent = t.deadCapNext;
     t.deadCapNext = 0;
 
-    const staffCost = round1(t.staff.hc.salary + t.staff.oc.salary + t.staff.dc.salary + t.staff.scouting.budget);
+    const staffCost = getAnnualStaffCost(t.staff);
     t.cash = round1(t.cash - staffCost);
 
     t.roster = t.roster.filter(p => {
@@ -1155,7 +1156,10 @@ function processSeasonRolloverAndCap() {
     });
   });
 
-  if (!Array.isArray(G.draftClass) || !G.draftClass.length) G.draftClass = genDraftClass(G.year + 1);
+  if (!Array.isArray(G.draftClass) || !G.draftClass.length) {
+    G.draftClass = genDraftClass(G.year + 1);
+    initializeScoutingReports();
+  }
   G.draftPickIdx = 0;
   G.news.unshift(`${G.year} Season Complete! League revenue grew ${((revGrowth-1)*100).toFixed(1)}%, raising the base cap to ${fmtM(G.leagueBaseCap)}. Unused cap rolled over!`);
   G.pendingSeasonRollover = null;
@@ -1266,14 +1270,13 @@ function upgradeStadium(type) {
 
 function hireStaff(role) {
   const t = G.teams[G.userTeamId];
+  if (!["hc","oc","dc"].includes(role)) return;
   const cost = role === "hc" ? 8.0 : 4.0;
   if (t.cash < cost) { alert(`Need ${fmtM(cost)} cash to buy out and hire top staff.`); return; }
   t.cash = round1(t.cash - cost);
-  t.staff[role] = {
-    name: pick(FIRST_NAMES) + " " + pick(LAST_NAMES),
-    rating: rand(80, 93),
-    salary: role === "hc" ? 8.5 : 3.8
-  };
+  t.staff[role] = createCoachStaff(role);
+  t.staff[role].rating = rand(80, 93);
+  t.staff[role].salary = role === "hc" ? 8.5 : 3.8;
   saveGame(); render();
 }
 
