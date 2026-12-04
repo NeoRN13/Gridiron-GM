@@ -330,18 +330,20 @@ function viewLeague() {
   if (leagueView === "SCHEDULE") {
     const teamGames = G.schedule.map((games, index) => {
       const game = games.find(g => g.homeId === selectedTeam.id || g.awayId === selectedTeam.id);
-      if (!game) return { week: index + 1, game: null };
+      if (!game) return { week: index + 1, game: null, isByeWeek: index >= 4 && index <= 13 };
       const isHome = game.homeId === selectedTeam.id;
       const opponent = G.teams[isHome ? game.awayId : game.homeId];
       return { week: index + 1, game, isHome, opponent };
     });
     const gameCount = teamGames.filter(item => item.game).length;
-    const byeCount = teamGames.filter(item => !item.game).length;
+    const byeCount = teamGames.filter(item => !item.game && item.isByeWeek).length;
+    const unscheduledCount = teamGames.filter(item => !item.game && !item.isByeWeek).length;
+    const validSchedule = gameCount === 17 && byeCount === 1 && unscheduledCount === 0;
     return `
       <div class="card">
         <div class="card-header">
           <span>Season Schedule</span>
-          <span class="badge ${gameCount === 17 && byeCount === 1 ? "ovr" : "ps"}">${gameCount}/17 games • ${byeCount} bye</span>
+          <span class="badge ${validSchedule ? "ovr" : "ps"}">${gameCount}/17 games • ${byeCount} bye${unscheduledCount ? ` • ${unscheduledCount} unscheduled` : ""}</span>
         </div>
         <div class="grid-2" style="margin-bottom:10px">
           <button class="secondary" onclick="leagueView='STANDINGS';render()">Standings</button>
@@ -353,7 +355,8 @@ function viewLeague() {
         <div class="sub-meta" style="margin:8px 0">${selectedTeam.conf} ${selectedTeam.div} • ${gameCount} scheduled games • ${byeCount} bye week${byeCount === 1 ? "" : "s"}</div>
         ${teamGames.map(item => {
           if (!item.game) {
-            return `<div class="row"><span><b>Week ${item.week}</b></span><span class="badge ps">BYE</span></div>`;
+            const label = item.isByeWeek ? "BYE" : "No game scheduled";
+            return `<div class="row"><span><b>Week ${item.week}</b></span><span class="badge ${item.isByeWeek ? "ps" : ""}" ${item.isByeWeek ? "" : 'style="color:var(--red)"'}>${label}</span></div>`;
           }
           const result = item.game.played
             ? `${item.game.homeScore}-${item.game.awayScore} ${item.game.homeScore === item.game.awayScore ? "TIE" : ((item.isHome ? item.game.homeScore > item.game.awayScore : item.game.awayScore > item.game.homeScore) ? "W" : "L")}`
@@ -463,6 +466,15 @@ function switchUserTeamModal() {
 }
 
 const savedRaw = localStorage.getItem("gridiron_gm_save_v1");
-if (savedRaw) { G = JSON.parse(savedRaw); render(); }
+if (savedRaw) {
+  G = JSON.parse(savedRaw);
+  if (!G.scheduleRulesVersion) {
+    const hasPlayedGames = G.schedule.some(week => week.some(game => game.played));
+    if (!hasPlayedGames) G.schedule = generateSchedule(G.teams);
+    G.scheduleRulesVersion = SCHEDULE_RULES_VERSION;
+    saveGame();
+  }
+  render();
+}
 else { initNewLeague(31); render(); }
 

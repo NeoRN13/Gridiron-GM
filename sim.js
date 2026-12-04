@@ -324,5 +324,6 @@ function startNextRegularSeason() {
     t.roster.forEach(p => { p.stats = {}; ensureStats(p); });
   });
   G.schedule = generateSchedule(G.teams);
+  G.scheduleRulesVersion = SCHEDULE_RULES_VERSION;
   saveGame(); render();
 }
