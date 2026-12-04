@@ -270,9 +270,17 @@ function acceptGmJobOffer(teamId) {
   const offer = gm.jobOffer;
   if (!offer || !offer.teamIds.includes(teamId)) return false;
   const changedTeam = G.userTeamId !== teamId;
+  const previousTeam = G.teams[G.userTeamId];
+  if (changedTeam) {
+    const used = Object.values((G.scoutingReports || {})[previousTeam.id] || {}).filter(report => report.interviewed).length;
+    previousTeam.interviewsRemaining = Math.max(0, 15 - used);
+  }
   G.userTeamId = teamId;
   gm.teamId = teamId;
-  if (changedTeam) G.teams[teamId].interviewsRemaining += Math.floor(getGmModifier("interviews"));
+  if (changedTeam) {
+    const used = Object.values((G.scoutingReports || {})[teamId] || {}).filter(report => report.interviewed).length;
+    G.teams[teamId].interviewsRemaining = Math.max(0, 15 + Math.floor(getGmModifier("interviews")) - used);
+  }
   gm.contract = { ...offer.contract };
   gm.jobOffer = null;
   G.gmOwner.approval = G.teams[teamId].owner.approval;
@@ -330,8 +338,74 @@ function accountGmSeason() {
   return true;
 }
 
+function discoverChipProspect(player) {
+  if (!player.hiddenTraits || !player.hiddenTraits.includes("ChipOnShoulder") || player.chipDiscovered) return;
+  player.chipDiscovered = true;
+  G.chipDiscoveryYear = G.draftClass && G.draftClass.length
+    ? G.draftClass[0].draftYear : G.year + 1;
+  G.freeAgents = (G.freeAgents || []).filter(candidate =>
+    candidate.id === player.id || !candidate.undraftedFreeAgent || candidate.chipDiscovered ||
+    !candidate.hiddenTraits || !candidate.hiddenTraits.includes("ChipOnShoulder"));
+}
+
+function ageUnfoundChipFreeAgents(nextYear) {
+  G.freeAgents = G.freeAgents.filter(player => {
+    if (!player.undraftedFreeAgent || !player.hiddenTraits ||
+        !player.hiddenTraits.includes("ChipOnShoulder") || player.chipDiscovered) return true;
+    player.age++;
+    return nextYear - player.draftYear < 3;
+  });
+}
+
+function getSeasonDevelopmentGain(player, team) {
+  const coachBonus = ((team.staff.hc ? team.staff.hc.rating : 60) - 75) * 0.05;
+  const traitBonus = { Elite: 2, High: 1, Normal: 0, Limited: -1 }[player.developmentTrait] || 0;
+  const growth = Math.max(0, rand(1, 4) + coachBonus + traitBonus);
+  if (player.hiddenTraits && player.hiddenTraits.includes("OffFieldBaggage") &&
+      player.suspensionYear === G.year) return 0;
+  return Math.round(growth * (player.hiddenTraits && player.hiddenTraits.includes("ChipOnShoulder") ? 1.5 : 1));
+}
+
+function generateWeeklyScoutBuzz(week) {
+  if (!G.draftClass || !G.scoutingReports) return;
+  G.teams.forEach(team => {
+    const reports = G.scoutingReports[team.id];
+    if (!reports) return;
+    const prospect = G.draftClass[(week * 31 + team.id * 7) % G.draftClass.length];
+    const report = prospect && reports[prospect.id];
+    if (report && !report.qualitativeNotes.length) {
+      report.qualitativeNotes.push(pick([
+        "Local scouts report promising practice habits.",
+        "Evaluators are divided about this prospect's consistency.",
+        "A regional observer believes this player deserves another look.",
+        "There is growing buzz after a strong practice."
+      ]));
+    }
+  });
+}
+
+function progressProspectScouting(team, prospect, report) {
+  const staff = team.staff || {};
+  const regional = (staff.regionalScouts || []).find(scout => scout.assignedRegion === prospect.collegeRegion);
+  const headRating = staff.headScout ? staff.headScout.rating : 50;
+  const regionRating = regional ? regional.rating : 40;
+  const specialty = regional && regional.positionSpecialty === prospect.pos ? 8 : 0;
+  const gmAccuracy = team.id === G.userTeamId ? getGmModifier("accuracy") : 0;
+  const quality = (headRating + regionRating) / 2 + specialty + gmAccuracy * 3;
+  report.scoutProgress = Math.min(100, report.scoutProgress + Math.max(10, Math.round(quality / 3)));
+  const radius = Math.max(2, Math.ceil(14 - quality / 12 - report.scoutProgress / 15));
+  if (!report.estimateDirection) report.estimateDirection = Math.random() < 0.5 ? -1 : 1;
+  const bias = report.estimateDirection * Math.max(1, Math.floor(radius / 2)) +
+    (prospect.hiddenTraits && prospect.hiddenTraits.includes("WorkoutWarrior") ? 4 : 0);
+  report.ovrRange = [Math.max(40, prospect.ovr + bias - radius), Math.min(99, prospect.ovr + bias + radius)];
+  report.potRange = [Math.max(40, prospect.pot + bias - radius), Math.min(99, prospect.pot + bias + radius)];
+  report.combineUnlocked = report.scoutProgress >= 35;
+  const physioRating = staff.headPhysio ? staff.headPhysio.rating : 40;
+  report.medicalUnlocked = report.scoutProgress + physioRating / 2 >= 100;
+}
+
 function getTeamUnitRatings(team) {
-  const active = team.roster.filter(p => p.squad === "ACTIVE");
+  const active = team.roster.filter(p => p.squad === "ACTIVE" && !p.suspensionGames);
   const topAvg = (positions, count) => {
     const pool = active.filter(p => positions.includes(p.pos)).sort((a,b) => b.ovr - a.ovr).slice(0, count);
     return pool.length ? pool.reduce((s, p) => s + p.ovr, 0) / pool.length : 60;
@@ -349,7 +423,7 @@ function getTeamUnitRatings(team) {
 
 function creditPossessionStats(offTeam, defTeam, isTD, isTurnover) {
   const getStarters = (team, positions, count) =>
-    team.roster.filter(p => p.squad === "ACTIVE" && positions.includes(p.pos))
+    team.roster.filter(p => p.squad === "ACTIVE" && !p.suspensionGames && positions.includes(p.pos))
                .sort((a,b) => b.ovr - a.ovr).slice(0, count);
 
   const qb = getStarters(offTeam, ["QB"], 1)[0];
@@ -422,6 +496,15 @@ function creditPossessionStats(offTeam, defTeam, isTD, isTurnover) {
 function simSingleGame(game, isUserGame) {
   const home = G.teams[game.homeId];
   const away = G.teams[game.awayId];
+  [home, away].forEach(team => team.roster.forEach(player => {
+    if (player.squad === "ACTIVE" && player.hiddenTraits &&
+        player.hiddenTraits.includes("OffFieldBaggage") &&
+        player.suspensionYear !== G.year && Math.random() < 0.015) {
+      player.suspensionYear = G.year;
+      player.suspensionGames = rand(2, 4);
+      team.gmRosterMorale = Math.max(0, (team.gmRosterMorale === undefined ? 50 : team.gmRosterMorale) - 5);
+    }
+  }));
   const hRat = getTeamUnitRatings(home);
   const aRat = getTeamUnitRatings(away);
   let hScore = 0, aScore = 0;
@@ -429,7 +512,7 @@ function simSingleGame(game, isUserGame) {
   const homeAdvantage = game.neutralSite ? 0 : 2;
 
   [home, away].forEach(tm => {
-    tm.roster.filter(p => p.squad === "ACTIVE").forEach(p => { ensureStats(p).games += 1; });
+    tm.roster.filter(p => p.squad === "ACTIVE" && !p.suspensionGames).forEach(p => { ensureStats(p).games += 1; });
   });
 
   for (let possession = 1; possession <= 24; possession++) {
@@ -445,7 +528,7 @@ function simSingleGame(game, isUserGame) {
     if (Math.random() < 0.28) {
       const pen = pick(PENALTY_TYPES);
       const guiltyTeam = pen.side === "OFF" ? offTeam : defTeam;
-      const candidates = guiltyTeam.roster.filter(p => p.squad === "ACTIVE" && pen.pos.includes(p.pos));
+      const candidates = guiltyTeam.roster.filter(p => p.squad === "ACTIVE" && !p.suspensionGames && pen.pos.includes(p.pos));
       const offender = candidates.sort((a,b) => (a[pen.trait] + rand(0,35)) - (b[pen.trait] + rand(0,35)))[0];
 
       if (offender) {
@@ -484,6 +567,9 @@ function simSingleGame(game, isUserGame) {
     if (isUserGame) logs.push({ type:"SCORE", qtr:5, text:`OT: Sudden-death field goal decides the game!` });
   }
 
+  [home, away].forEach(team => team.roster.forEach(player => {
+    if (player.suspensionGames > 0) player.suspensionGames--;
+  }));
   game.played = true; game.homeScore = hScore; game.awayScore = aScore; game.logs = logs;
   const userTeam = [home, away].find(team => team.id === G.userTeamId);
   if (userTeam) {
@@ -615,6 +701,7 @@ function simWeek() {
   if (cap.space < 0) { alert(`Over salary cap by ${fmtM(Math.abs(cap.space))}. Clear cap space first.`); return; }
 
   if (G.phase === "REGULAR" && G.week <= 18) {
+    if (G.week >= 6 && G.week <= 14) generateWeeklyScoutBuzz(G.week);
     G.lastWeekLogs = [];
     G.schedule[G.week - 1].forEach(g => {
       const isUser = g.homeId === G.userTeamId || g.awayId === G.userTeamId;
@@ -826,6 +913,8 @@ function signFreeAgent(playerId, offer) {
     G.pendingContractDecisions = G.pendingContractDecisions.filter(id => id !== playerId);
     G.news.unshift(`${team.city} ${team.name} re-signed ${player.pos} ${player.name} to a ${offer.years}-year contract.`);
   } else {
+    discoverChipProspect(player);
+    delete player.undraftedFreeAgent;
     player.contract = contract;
     player.squad = "ACTIVE";
     player.freeAgentAcquisitionYear = G.year + 1;
@@ -849,6 +938,8 @@ function signAiFreeAgents() {
           .sort((a, b) => b.ovr - a.ovr);
         let player = available[0];
         if (player) {
+          discoverChipProspect(player);
+          delete player.undraftedFreeAgent;
           const marketAav = getPlayerMarketAav(player);
           G.freeAgents = G.freeAgents.filter(candidate => candidate.id !== player.id);
           player.contract = { yearsLeft: 1, originalYears: 1, baseSalary: marketAav, proratedBonus: 0 };
@@ -904,8 +995,10 @@ function beginContractDecisions() {
   G.phase = "CONTRACT_DECISIONS";
   G.offseasonStage = "RESIGNING";
   G.week = 23;
-  G.draftClass = genDraftClass(G.year + 1);
-  initializeScoutingReports();
+  if (!G.draftClass.length || G.draftClass[0].draftYear !== G.year + 1) {
+    G.draftClass = genDraftClass(G.year + 1);
+    initializeScoutingReports();
+  }
   G.draftPickIdx = 0;
 }
 
@@ -1167,6 +1260,7 @@ function getTeamDraftNeeds(team) {
 }
 
 function recordDraftSelection(team, pick, prospect) {
+  discoverChipProspect(prospect);
   prospect.squad = "ROOKIE";
   prospect.contract = getRookieContract(pick.overall, pick.round);
   prospect.draftedBy = team.id;
@@ -1396,6 +1490,8 @@ function advanceOffseasonStage() {
     if (!Array.isArray(G.draftPicks)) return false;
     if (G.draftPickIdx < G.draftPicks.length) return false;
     G.draftClass.filter(prospect => prospect.draftedBy === null).forEach(prospect => {
+      if (prospect.hiddenTraits && prospect.hiddenTraits.includes("ChipOnShoulder") &&
+          G.chipDiscoveryYear === prospect.draftYear) return;
       prospect.squad = "ACTIVE";
       prospect.previousTeamId = null;
       prospect.undraftedFreeAgent = true;
@@ -1449,6 +1545,7 @@ function processSeasonRolloverAndCap() {
     ? pendingRollover.nextLeagueBaseCap
     : round1(G.leagueBaseCap * revGrowth);
   G.freeAgents = G.freeAgents || [];
+  ageUnfoundChipFreeAgents(G.year + 1);
 
   G.teams.forEach(t => {
     t.roster.forEach(player => addCurrentSeasonToCareer(player, G.year));
@@ -1480,10 +1577,8 @@ function processSeasonRolloverAndCap() {
         p.contract.guaranteedAmount = round1(Math.max(0,
           p.contract.guaranteedAmount - annualGuarantee));
       }
-      const devBonus = ((t.staff.hc ? t.staff.hc.rating : 60) - 75) * 0.05;
-      const developmentBonus = { Elite: 2, High: 1, Normal: 0, Limited: -1 }[p.developmentTrait] || 0;
       if (p.age <= 25 && p.ovr < p.pot) {
-        p.ovr = Math.min(p.pot, Math.round(p.ovr + rand(1, 4) + devBonus + developmentBonus));
+        p.ovr = Math.min(p.pot, p.ovr + getSeasonDevelopmentGain(p, t));
       }
       else if (p.age >= 30) p.ovr = Math.max(45, p.ovr - rand(1, 4));
       if (p.pendingRelease) {
@@ -1704,6 +1799,10 @@ function startNextRegularSeason() {
     }
   });
   G.year += 1; G.week = 1; G.phase = "REGULAR";
+  G.freeAgents = G.freeAgents.filter(player => !player.undraftedFreeAgent ||
+    (player.hiddenTraits && player.hiddenTraits.includes("ChipOnShoulder") && !player.chipDiscovered));
+  G.draftClass = genDraftClass(G.year + 1);
+  initializeScoutingReports();
   G.offseasonStage = null;
   G.playoffs = null;
   G.teams.forEach(t => {
