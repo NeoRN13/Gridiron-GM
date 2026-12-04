@@ -1792,6 +1792,7 @@ function processSeasonRolloverAndCap() {
       : Math.max(0, round1(capInfo.space));
     t.deadCapCurrent = t.deadCapNext;
     t.deadCapNext = 0;
+    t.postJune1CutsRemaining = 2;
 
     const staffCost = getAnnualStaffCost(t.staff);
     t.cash = round1(t.cash - staffCost - t.owner.staffAdvance);
@@ -1860,20 +1861,30 @@ function processSeasonRolloverAndCap() {
 function cutPlayer(playerId, postJune1 = false) {
   const team = G.teams[G.userTeamId];
   const idx = team.roster.findIndex(p => p.id === playerId);
-  if (idx === -1) return;
+  if (idx === -1) return false;
   const p = team.roster[idx];
+  if (postJune1 && (p.squad !== "ACTIVE" || p.contract.yearsLeft <= 1)) {
+    alert("A Post-June 1 designation requires an active player with multiple contract years remaining.");
+    return false;
+  }
+  if (postJune1 && getPostJune1CutsRemaining(team) === 0) {
+    alert("This team has already used both Post-June 1 designations this league year.");
+    return false;
+  }
   const dead = getCutDeadCap(p);
 
   if (p.squad !== "PS") {
     if (postJune1 && p.contract.yearsLeft > 1) {
       team.deadCapCurrent = round1(team.deadCapCurrent + dead.postJuneNow);
       team.deadCapNext = round1(team.deadCapNext + dead.postJuneNext);
+      team.postJune1CutsRemaining = getPostJune1CutsRemaining(team) - 1;
     } else {
       team.deadCapCurrent = round1(team.deadCapCurrent + dead.totalAccel);
     }
   }
   team.roster.splice(idx, 1);
   closeModal(); saveGame(); render();
+  return true;
 }
 
 function restructureContract(playerId) {

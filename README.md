@@ -10,6 +10,10 @@ Rookie contracts last four years. The annual cap slot is `max($0.9M, $9.5M - $0.
 
 Trade values use a Rich Hill-style exponential chart (`max(1, round(1000 × 0.965^(overall pick - 1)))`). CPU offers and user pick shopping exchange unselected picks only; accepts update the current owner without changing either pick's original owner or draft slot.
 
+## Post-June 1 cuts
+
+Each team may designate up to two eligible active-player cuts per league year as Post-June 1 cuts. The current year's prorated bonus remains on the current cap, and the remaining prorated bonus moves to next year's dead cap. Unused designations do not carry over; the counter resets at offseason rollover. Existing v2 saves without the counter start with two available.
+
 ## Franchise schema v2
 
 New franchises use `SCHEMA_VERSION = 2`. Saves from older schemas are discarded when save slots are read; valid v2 saves are preserved. Teams now store offensive/defensive schemes, owner preferences and staff budgets, expanded coaching/medical/scouting staff, and per-team scouting reports. Annual front-office cost includes staff salaries and the scouting budget. Players and prospects share position archetypes, upgrade buckets, XP, hidden traits, and an explicit injury state. Scouting progress, combine access, interviews, and qualitative reports are team-specific rather than stored on the shared prospect.

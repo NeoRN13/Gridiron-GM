@@ -1437,6 +1437,7 @@ function openPlayerModal(playerId) {
   const p = t.roster.find(x => x.id === playerId);
   if (!p) return;
   const dead = getCutDeadCap(p);
+  const postJune1CutsRemaining = getPostJune1CutsRemaining(t);
   const canRestructure = p.squad === "ACTIVE" && p.contract.yearsLeft >= 2 && p.contract.baseSalary > 1.2;
   const spreadYrs = Math.min(5, p.contract.yearsLeft);
   const convertible = round1(p.contract.baseSalary - Math.max(0.5, 1.1 - getGmModifier("restructure")));
@@ -1463,7 +1464,7 @@ function openPlayerModal(playerId) {
       <div class="row"><span>Total Cap Hit</span><b>${fmtM(p.contract.baseSalary + p.contract.proratedBonus)}</b></div>
       ${hasIncentives ? `<div class="row"><span>Conditional Incentives</span><span>${fmtM(incentives.playingTime || 0)} for 14 games • ${fmtM(incentives.milestone || 0)} for ${getMilestoneDescription(p)}</span></div>` : ""}
       <div class="row"><span>Standard Cut Dead Cap</span><span style="color:var(--red)">${fmtM(dead.totalAccel)} (Saves ${fmtM(dead.netSavingsNow)})</span></div>
-      ${p.contract.yearsLeft > 1 && p.squad === "ACTIVE" ? `<div class="row"><span>Post-June 1 Cut Split</span><span>${fmtM(dead.postJuneNow)} now / ${fmtM(dead.postJuneNext)} next yr</span></div>` : ""}
+      ${p.contract.yearsLeft > 1 && p.squad === "ACTIVE" ? `<div class="row"><span>Post-June 1 Cut Split (${postJune1CutsRemaining}/2 remaining)</span><span>${fmtM(dead.postJuneNow)} now / ${fmtM(dead.postJuneNext)} next yr</span></div>` : ""}
     </div>
         <div class="card" style="background:var(--card-alt);font-size:12px">
       <b>${G.year} Stats (${ensureStats(p).games} GP):</b>
@@ -1484,7 +1485,7 @@ function openPlayerModal(playerId) {
           </button>`}
       ${canRestructure ? `<button class="success" onclick="restructureContract('${p.id}')">Restructure Base to Bonus (Save ${fmtM(restructureSave)} Now)</button>` : ""}
       <button class="danger" onclick="cutPlayer('${p.id}', false)">Release Player (Standard Cut)</button>
-      ${p.contract.yearsLeft > 1 && p.squad === "ACTIVE" ? `<button class="secondary" onclick="cutPlayer('${p.id}', true)">Designate Post-June 1 Cut</button>` : ""}
+      ${p.contract.yearsLeft > 1 && p.squad === "ACTIVE" ? `<button class="secondary" ${postJune1CutsRemaining === 0 ? "disabled" : ""} onclick="cutPlayer('${p.id}', true)">Designate Post-June 1 Cut (${postJune1CutsRemaining}/2 remaining)</button>` : ""}
       <button class="secondary" onclick="closeModal()">Close</button>
     </div>
   `);

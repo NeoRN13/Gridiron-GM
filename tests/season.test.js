@@ -99,6 +99,40 @@ async function createGame(initializeGame = true) {
   return context;
 }
 
+test("post-June 1 designations split bonus, persist, and reset once at rollover", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  run(`globalThis.team = G.teams[G.userTeamId];
+    delete team.postJune1CutsRemaining;
+    team.deadCapCurrent = 0; team.deadCapNext = 0;
+    team.roster.slice(0, 4).forEach(p => {
+      p.squad = 'ACTIVE';
+      p.contract = {yearsLeft: 3, originalYears: 3, baseSalary: 5, proratedBonus: 2};
+    });
+    globalThis.ids = team.roster.slice(0, 4).map(p => p.id);`);
+  assert.equal(run("getPostJune1CutsRemaining(team)"), 2);
+  assert.equal(run("cutPlayer(ids[0], true)"), true);
+  assert.equal(run("team.deadCapCurrent"), 2);
+  assert.equal(run("team.deadCapNext"), 4);
+  assert.equal(run("getPostJune1CutsRemaining(team)"), 1);
+  assert.equal(run("cutPlayer(ids[1], true)"), true);
+  assert.throws(() => run("cutPlayer(ids[2], true)"), /already used both/);
+  assert.equal(run("team.roster.some(p => p.id === ids[2])"), true);
+  assert.equal(run("team.deadCapCurrent"), 4);
+  assert.equal(run("team.deadCapNext"), 8);
+  assert.equal(run("cutPlayer(ids[2], false)"), true);
+  assert.equal(run("team.deadCapCurrent"), 10);
+  assert.equal(run("getPostJune1CutsRemaining(team)"), 0);
+  await run("saveWriteQueue");
+  await run("loadSaveSlot(1)");
+  run("team = G.teams[G.userTeamId]");
+  assert.equal(run("getPostJune1CutsRemaining(team)"), 0);
+  run("beginContractDecisions(); processSeasonRolloverAndCap()");
+  assert.equal(run("getPostJune1CutsRemaining(team)"), 2);
+  run("team.postJune1CutsRemaining = 1; processSeasonRolloverAndCap()");
+  assert.equal(run("getPostJune1CutsRemaining(team)"), 1);
+});
+
 test("progression caps ratings, delays elite decline, and prevents age cliffs", async () => {
   const context = await createGame();
   const run = script => vm.runInContext(script, context);

@@ -935,7 +935,7 @@ function initNewLeague(userTeamIdx = 31) {
       marketSize: t.mkt, primary: t.primary, secondary: t.secondary,
       wins: 0, losses: 0, pf: 0, pa: 0,
       cash: 85.0, rolloverCap: round1(rand(4, 15)),
-      deadCapCurrent: 0, deadCapNext: 0,
+      deadCapCurrent: 0, deadCapNext: 0, postJune1CutsRemaining: 2,
       schemes: createTeamSchemes(),
       owner: createTeamOwner(staff),
       interviewsRemaining: 15,
@@ -1154,4 +1154,9 @@ function getCutDeadCap(player) {
     totalAccel, currentHit, netSavingsNow: round1(currentHit - totalAccel),
     postJuneNow: perYr, postJuneNext: round1(Math.max(0, yrs - 1) * perYr)
   };
+}
+
+function getPostJune1CutsRemaining(team) {
+  return Number.isInteger(team.postJune1CutsRemaining)
+    ? Math.max(0, Math.min(2, team.postJune1CutsRemaining)) : 2;
 }
