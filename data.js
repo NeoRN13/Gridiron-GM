@@ -432,6 +432,7 @@ function initNewLeague(userTeamIdx = 31) {
   G = {
     year: 2026, week: 1, phase: "REGULAR", userTeamId: userTeamIdx,
     scheduleRulesVersion: SCHEDULE_RULES_VERSION,
+    playoffs: null, champions: [],
     leagueBaseCap: baseCap, leagueRevenueIndex: 1.0,
     teams, schedule: generateSchedule(teams),
     lastWeekLogs: [], draftClass: genDraftClass(2026), draftPickIdx: 0,

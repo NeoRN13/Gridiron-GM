@@ -35,8 +35,11 @@ function jumpToPlayer(teamId, playerId) {
 function renderHeader() {
   const t = G.teams[G.userTeamId];
   const cap = getTeamCapInfo(t);
+  const playoffRounds = ["Wild Card", "Divisional", "Conference Championship", "League Championship"];
+  const seasonStatus = G.phase === "REGULAR" ? `Week ${G.week}` :
+    G.phase === "POSTSEASON" ? playoffRounds[G.playoffs.currentRound] : "Offseason";
   document.getElementById("hdrTeamName").textContent = `${t.city} ${t.name} (${t.wins}-${t.losses})`;
-  document.getElementById("hdrMeta").textContent = `${G.year} • ${G.week <= 18 ? "Week " + G.week : "Offseason"} • Cash ${fmtM(t.cash)}`;
+  document.getElementById("hdrMeta").textContent = `${G.year} • ${seasonStatus} • Cash ${fmtM(t.cash)}`;
   const capEl = document.getElementById("hdrCapSpace");
   capEl.textContent = fmtM(cap.space);
   capEl.className = "cap-val " + (cap.space < 0 ? "cap-neg" : "");
@@ -61,14 +64,35 @@ function viewHub() {
   const psCount = t.roster.filter(p => p.squad === "PS").length;
 
   let nextMatchHtml = "";
-  if (G.week <= 18) {
+  if (G.phase === "REGULAR") {
     const g = G.schedule[G.week - 1].find(x => x.homeId === G.userTeamId || x.awayId === G.userTeamId);
-    const opp = G.teams[g.homeId === G.userTeamId ? g.awayId : g.homeId];
-    const loc = g.homeId === G.userTeamId ? "vs" : "@";
+    if (!g) {
+      nextMatchHtml = `
+        <div class="card">
+          <div class="card-header"><span>Week ${G.week}</span><span class="badge ps">Bye Week</span></div>
+          <button style="width:100%" onclick="simWeek()">Simulate Week ${G.week}</button>
+        </div>`;
+    } else {
+      const opp = G.teams[g.homeId === G.userTeamId ? g.awayId : g.homeId];
+      const loc = g.homeId === G.userTeamId ? "vs" : "@";
+      nextMatchHtml = `
+        <div class="card">
+          <div class="card-header"><span>Week ${G.week} Matchup</span><span class="badge">${loc} ${opp.city} ${opp.name} (${opp.wins}-${opp.losses})</span></div>
+          <button style="width:100%" onclick="simWeek()">Simulate Week ${G.week}</button>
+        </div>`;
+    }
+  } else if (G.phase === "POSTSEASON" && G.playoffs) {
+    const roundLabels = ["Wild Card", "Divisional", "Conference Championship", "League Championship"];
+    const round = G.playoffs.rounds[G.playoffs.currentRound];
+    const game = round.find(x => x.homeId === G.userTeamId || x.awayId === G.userTeamId);
+    const seed = G.playoffs.seeds[G.teams[G.userTeamId].conf].find(entry => entry.teamId === G.userTeamId);
+    const matchup = game
+      ? `${game.homeId === G.userTeamId ? "vs" : "@"} ${G.teams[game.homeId === G.userTeamId ? game.awayId : game.homeId].city} ${G.teams[game.homeId === G.userTeamId ? game.awayId : game.homeId].name}`
+      : seed && G.playoffs.currentRound === 0 ? `#${seed.seed} seed — first-round bye` : "Your team's playoff run has ended.";
     nextMatchHtml = `
       <div class="card">
-        <div class="card-header"><span>Week ${G.week} Matchup</span><span class="badge">${loc} ${opp.city} ${opp.name} (${opp.wins}-${opp.losses})</span></div>
-        <button style="width:100%" onclick="simWeek()">Simulate Week ${G.week}</button>
+        <div class="card-header"><span>${roundLabels[G.playoffs.currentRound]}</span><span class="badge">${matchup}</span></div>
+        <button style="width:100%" onclick="simWeek()">Simulate ${roundLabels[G.playoffs.currentRound]} Games</button>
       </div>`;
   } else {
     nextMatchHtml = `
@@ -215,7 +239,7 @@ function scoutProspect(id) {
 }
 
 function draftProspect(id) {
-  if (G.week <= 18) { alert("Finish the regular season to enter the Offseason Draft!"); return; }
+  if (G.phase !== "OFFSEASON") { alert("Finish the playoffs to enter the Offseason Draft!"); return; }
   const t = G.teams[G.userTeamId];
   if (t.roster.filter(x => x.squad === "ACTIVE").length >= 53) {
     alert("Your 53-man active roster is full! Cut or demote a player first."); return;
@@ -256,7 +280,7 @@ function viewDraft() {
             </div>
             <div style="display:flex;flex-direction:column;gap:4px">
               ${!p.scouted ? `<button class="sm secondary" onclick="scoutProspect('${p.id}')">Scout ($0.5M)</button>` : `<span class="badge ovr">Scouted</span>`}
-              ${G.week > 18 ? `<button class="sm success" onclick="draftProspect('${p.id}')">Draft</button>` : ""}
+              ${G.phase === "OFFSEASON" ? `<button class="sm success" onclick="draftProspect('${p.id}')">Draft</button>` : ""}
             </div>
           </div>`;
       }).join("")}
@@ -327,6 +351,7 @@ function viewStats() {
 function viewLeague() {
   if (scheduleTeamId === null || !G.teams[scheduleTeamId]) scheduleTeamId = G.userTeamId;
   const selectedTeam = G.teams[scheduleTeamId];
+  if (leagueView === "PLAYOFFS") return viewPlayoffs();
   if (leagueView === "SCHEDULE") {
     const teamGames = G.schedule.map((games, index) => {
       const game = games.find(g => g.homeId === selectedTeam.id || g.awayId === selectedTeam.id);
@@ -345,9 +370,10 @@ function viewLeague() {
           <span>Season Schedule</span>
           <span class="badge ${validSchedule ? "ovr" : "ps"}">${gameCount}/17 games • ${byeCount} bye${unscheduledCount ? ` • ${unscheduledCount} unscheduled` : ""}</span>
         </div>
-        <div class="grid-2" style="margin-bottom:10px">
+        <div class="grid-3" style="margin-bottom:10px">
           <button class="secondary" onclick="leagueView='STANDINGS';render()">Standings</button>
           <button onclick="leagueView='SCHEDULE';render()">Schedule</button>
+          <button class="secondary" onclick="leagueView='PLAYOFFS';render()">Playoffs</button>
         </div>
         <select aria-label="Select team schedule" onchange="scheduleTeamId=Number(this.value);render()">
           ${G.teams.map(t => `<option value="${t.id}" ${t.id === selectedTeam.id ? "selected" : ""}>${t.city} ${t.name}</option>`).join("")}
@@ -382,9 +408,10 @@ function viewLeague() {
 
         </div>
       </div>
-      <div class="grid-2" style="margin-bottom:10px">
+      <div class="grid-3" style="margin-bottom:10px">
         <button onclick="leagueView='STANDINGS';render()">Standings</button>
         <button class="secondary" onclick="scheduleTeamId=G.userTeamId;leagueView='SCHEDULE';render()">Schedule</button>
+        <button class="secondary" onclick="leagueView='PLAYOFFS';render()">Playoffs</button>
       </div>
       ${sorted.map((t, i) => `
         <div class="row" style="${t.id===G.userTeamId?'background:rgba(56,189,248,0.1);padding:8px;border-radius:6px':''}">
@@ -393,6 +420,63 @@ function viewLeague() {
         </div>
       `).join("")}
     </div>
+  `;
+}
+
+function viewPlayoffs() {
+  const seeds = G.playoffs ? G.playoffs.seeds : getPlayoffSeeds();
+  const labels = {
+    WILD_CARD: "Wild Card",
+    DIVISIONAL: "Divisional Championship",
+    CONFERENCE: "Conference Championship",
+    LEAGUE: "League Championship"
+  };
+  const seedByTeamId = {};
+  ["AFC", "NFC"].forEach(conf => seeds[conf].forEach(entry => {
+    seedByTeamId[entry.teamId] = entry.seed;
+  }));
+  const fieldHtml = ["AFC", "NFC"].map(conf => `
+    <div class="card" style="background:var(--card-alt)">
+      <div class="card-header"><span>${conf} Playoff Seeds</span><span class="badge">7 teams</span></div>
+      ${seeds[conf].map(entry => {
+        const team = G.teams[entry.teamId];
+        const label = entry.seed === 1
+          ? `Division winner • ${G.playoffs ? "First-round bye" : "Projected bye"}`
+          : entry.divisionWinner ? "Division winner" : "Wild card";
+        return `<div class="row"><span><b>#${entry.seed} ${team.city} ${team.name}</b><div class="sub-meta">${label} • ${team.div} • ${team.wins}-${team.losses}</div></span></div>`;
+      }).join("")}
+    </div>
+  `).join("");
+  const bracketHtml = G.playoffs ? G.playoffs.rounds.map((round, index) => `
+    <div class="card">
+      <div class="card-header"><span>${labels[round[0].round]}</span><span class="badge">${round.filter(game => game.played).length}/${round.length} complete</span></div>
+      ${round.map(game => {
+        const home = G.teams[game.homeId];
+        const away = G.teams[game.awayId];
+        const result = game.played ? `${game.homeScore} – ${game.awayScore}` : "Upcoming";
+        const winner = game.played ? game.winnerId : null;
+        return `<div class="row"><span><b>#${seedByTeamId[game.homeId]} ${home.city} ${home.name}</b> vs <b>#${seedByTeamId[game.awayId]} ${away.city} ${away.name}</b><div class="sub-meta">${game.neutralSite ? "Neutral site" : `${home.conf} home field`}</div></span><span class="badge ${winner !== null ? "ovr" : ""}">${winner === game.homeId ? "W " : winner === game.awayId ? "L " : ""}${result}</span></div>`;
+      }).join("")}
+    </div>
+  `).join("") : `<div class="card"><div class="sub-meta">${G.phase === "REGULAR" ? `Projected field based on standings through Week ${G.week - 1}. The bracket locks when Week 18 is complete.` : "The playoff bracket will appear when the regular season is complete."}</div></div>`;
+  const championHtml = G.champions && G.champions.length ? `
+    <div class="card">
+      <div class="card-header"><span>League Champions</span></div>
+      ${G.champions.slice(0, 5).map(champion => `<div class="row"><span>${champion.year} Champion</span><b>${G.teams[champion.teamId].city} ${G.teams[champion.teamId].name}</b></div>`).join("")}
+    </div>` : "";
+  return `
+    <div class="card">
+      <div class="card-header"><span>${G.playoffs ? `${G.year} Playoff Bracket` : "Projected Playoff Picture"}</span></div>
+      <div class="grid-3" style="margin-bottom:10px">
+        <button class="secondary" onclick="leagueView='STANDINGS';render()">Standings</button>
+        <button class="secondary" onclick="scheduleTeamId=G.userTeamId;leagueView='SCHEDULE';render()">Schedule</button>
+        <button onclick="leagueView='PLAYOFFS';render()">Playoffs</button>
+      </div>
+      ${G.playoffs && G.playoffs.championId !== null ? `<div class="stat-box" style="margin-bottom:10px"><div class="stat-lbl">${G.year} League Champion</div><div class="stat-num">${G.teams[G.playoffs.championId].city} ${G.teams[G.playoffs.championId].name}</div></div>` : ""}
+    </div>
+    ${fieldHtml}
+    ${bracketHtml}
+    ${championHtml}
   `;
 }
 
@@ -468,6 +552,8 @@ function switchUserTeamModal() {
 const savedRaw = localStorage.getItem("gridiron_gm_save_v1");
 if (savedRaw) {
   G = JSON.parse(savedRaw);
+  if (!Array.isArray(G.champions)) G.champions = [];
+  if (typeof G.playoffs === "undefined") G.playoffs = null;
   if (!G.scheduleRulesVersion || G.scheduleRulesVersion < SCHEDULE_RULES_VERSION) {
     const hasPlayedGames = G.schedule.some(week => week.some(game => game.played));
     if (!hasPlayedGames) G.schedule = generateSchedule(G.teams);
