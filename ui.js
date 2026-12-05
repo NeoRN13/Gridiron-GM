@@ -291,7 +291,7 @@ async function loadSaveSlot(slotId) {
   activeSaveSlotId = slotId;
   G = slot.game;
   ensureSettingsDefaults(G);
-  ensureLeagueHistory();
+  ensureHistoricalSeeds(G);
   G.teams.forEach(ensureTeamGameplayState);
   ensureGmCareer();
   const needsStaffMarket = !Array.isArray(G.staffCandidates) && G.phase === "OFFSEASON";
@@ -430,7 +430,7 @@ function viewAlmanac() {
         const statText = Object.entries(ALMANAC_RECORD_STATS).filter(([, key]) => stats[key])
           .map(([label, key]) => `${label}: ${escapeGmText(stats[key])}`).join(" | ");
         return `<div class="card"><div class="card-header"><b>${escapeGmText(entry.name)} (${escapeGmText(entry.pos)})</b>
-          <span>${entry.firstBallot ? "First ballot" : ""}</span></div>
+          ${entry.isHistoricalSeed ? `<span class="badge">Charter HOF</span>` : `<span>${entry.firstBallot ? "First ballot" : ""}</span>`}</div>
           <p>${escapeGmText(entry.primaryTeamName)} | Inducted ${escapeGmText(entry.inductionYear)} | Retired ${escapeGmText(entry.retirementYear)}</p>
           <p>${trophies} honors | Score ${escapeGmText(entry.hofScore)}</p><p>${statText || "No recorded career totals."}</p></div>`;
       }).join("") || `<div class="card">No Hall of Fame inductees yet.</div>`);
@@ -441,7 +441,7 @@ function viewAlmanac() {
       .map(category => {
         const record = history.records[scope][category];
         return `<div class="row"><span>${category}</span><b>${record ?
-          `${escapeGmText(record.value)} - ${escapeGmText(record.name)}, ${escapeGmText(record.teamName)} (${escapeGmText(record.year)})` : "Not recorded"}</b></div>`;
+          `${escapeGmText(record.value)} - ${escapeGmText(record.name)}, ${escapeGmText(record.teamName)} (${escapeGmText(record.year)})${record.isHistoricalSeed ? ' <span class="badge">Pre-Era Record</span>' : ""}` : "Not recorded"}</b></div>`;
       }).join("")}</div>`).join("");
   }
   const champions = seasons.filter(season => season.championshipFinalized || season.championName);
@@ -660,6 +660,10 @@ function viewHub() {
       <div class="card">
         <div class="card-header"><span>Summer — Final Roster Period</span><span class="badge">${G.year + 1} Prep</span></div>
         <p style="color:var(--muted);margin-top:0">Make final roster and free-agent moves, review finances, and prepare for the regular season. Your active roster must be at 53 players before Week 1.</p>
+        <label>Camp intensity <select onchange="setCampIntensity(this.value)">
+          <option value="normal" ${t.campIntensity === "normal" ? "selected" : ""}>Normal</option>
+          <option value="high" ${t.campIntensity === "high" ? "selected" : ""}>High</option>
+        </select></label>
         <button style="width:100%" onclick="startNextRegularSeason()">Advance to ${G.year + 1} Week 1</button>
       </div>`;
   }
@@ -693,6 +697,13 @@ function viewHub() {
       ${G.news.slice(0,4).map(n => `<div class="row" style="font-size:12px">${escapeGmText(n)}</div>`).join("")}
     </div>
   `;
+}
+
+function setCampIntensity(value) {
+  if (!["normal", "high"].includes(value)) throw new Error("Invalid camp intensity.");
+  G.teams[G.userTeamId].campIntensity = value;
+  saveGame();
+  render();
 }
 
 function openProgressionReport(tab = "team") {

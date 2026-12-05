@@ -907,9 +907,17 @@ function getTeamUnitRatings(team) {
   };
 }
 
-function creditPossessionStats(offTeam, defTeam, isTD, isTurnover) {
+function matchupRating(players, keys, fallback = 70) {
+  if (!players.length) return fallback;
+  return players.reduce((sum, player) => sum + keys.reduce((total, key) =>
+    total + getSubPackageAttribute(player, key), 0) / keys.length, 0) / players.length;
+}
+
+function creditPossessionStats(offTeam, defTeam, isTD, isTurnover, gameContext = {}) {
   const offensivePackage = getOffensePackageProfile(offTeam);
-  const qb = getTeamDepthPlayers(offTeam, "QB", 1)[0];
+  const quarterbacks = getTeamDepthPlayers(offTeam, "QB", 2);
+  const protectingLead = gameContext.quarter === 4 && gameContext.lead >= 21;
+  const qb = protectingLead && quarterbacks[1] && Math.random() < 0.5 ? quarterbacks[1] : quarterbacks[0];
   const rbs = getTeamDepthOrder(offTeam, "RB").filter(isPlayerAvailable);
   const slotWR = getSubPackagePlayer(offTeam, "slotWR");
   const receivingRB = getSubPackagePlayer(offTeam, "thirdDownRB");
@@ -935,8 +943,20 @@ function creditPossessionStats(offTeam, defTeam, isTD, isTurnover) {
   const defenders = unique([...baseDefenders, nickelCB, dimeDB]);
   if (!qb) return;
 
-  const passAtt = rand(2, 4);
-  const passCmp = rand(Math.max(1, Math.round(passAtt * 0.55)), Math.min(passAtt, Math.round(passAtt * 0.75)));
+  const blockers = getTeamDepthPlayers(offTeam, "OL", 5);
+  const tackles = blockers.slice(0, 2);
+  const protection = matchupRating(tackles, ["passBlock"]) * 0.6 +
+    matchupRating(blockers, ["passBlock"]) * 0.4;
+  const runBlocking = matchupRating(blockers, ["runBlock"]);
+  const frontSeven = getTeamDepthPlayers(defTeam, "DL", profile.dl)
+    .concat(getTeamDepthPlayers(defTeam, "LB", profile.lb));
+  const runDefense = matchupRating(frontSeven, ["runDefense"]);
+  const coverage = matchupRating(getTeamDepthPlayers(defTeam, "CB", profile.cb)
+    .concat(getTeamDepthPlayers(defTeam, "S", profile.s)), ["manCoverage", "zoneCoverage"]);
+  const receiving = matchupRating(targets.slice(0, 4), ["routeRunning"]);
+  const passAtt = protectingLead ? rand(0, 1) : rand(2, 4);
+  const completionChance = progressionClamp(0.65 + (receiving - coverage) / 300 + (protection - 75) / 500, 0.35, 0.85);
+  const passCmp = Math.floor(passAtt * completionChance + Math.random());
   const qS = ensureStats(qb);
   qS.passAtt += passAtt;
   qS.passCmp += passCmp;
@@ -950,7 +970,8 @@ function creditPossessionStats(offTeam, defTeam, isTD, isTurnover) {
     const targetStats = ensureStats(target);
     targetStats.recTargets++;
     if (i < passCmp) {
-      const receivingYards = rand(5, 15);
+      const receivingYards = Math.max(0, Math.round(rand(5, 15) *
+        progressionClamp(1 + (receiving - coverage) / 150 + (protection - 75) / 250, 0.5, 1.5)));
       targetStats.rec++;
       targetStats.recYds += receivingYards;
       qS.passYds += receivingYards;
@@ -959,26 +980,27 @@ function creditPossessionStats(offTeam, defTeam, isTD, isTurnover) {
   }
 
   if (rbs.length) {
-    const rushAtt = rand(1, 3);
+    const rushAtt = protectingLead ? rand(3, 5) : rand(1, 3);
     const rb = isTD && goalLineRB && Math.random() < 0.55 ? goalLineRB :
       pickBySnapShare(unique([...rbs, goalLineRB]), player => player.id === (goalLineRB && goalLineRB.id) ? 0.2 : 0);
     if (!rb) return;
     const rbS = ensureStats(rb);
     rbS.rushAtt += rushAtt;
-    rbS.rushYds += rand(rushAtt * 3, rushAtt * 5);
+    rbS.rushYds += Math.max(0, Math.round(rand(rushAtt * 3, rushAtt * 5) *
+      progressionClamp(1 + (runBlocking - runDefense) / 100, 0.4, 1.6)));
   }
 
   if (isTD) {
-    if (Math.random() < 0.62) {
+    if (completedTargets.length && Math.random() < (protectingLead ? 0.2 : 0.62)) {
       qS.passTD++;
-      if (completedTargets.length) ensureStats(pick(completedTargets)).recTD++;
+      ensureStats(pick(completedTargets)).recTD++;
     } else if (rbs.length) {
       ensureStats(rbs[0]).rushTD++;
     }
   }
 
   if (isTurnover) {
-    if (Math.random() < 0.75) {
+    if (passAtt && Math.random() < 0.75) {
       qS.ints++;
       const db = pickBySnapShare(unique([
         ...getTeamDepthOrder(defTeam, "CB").filter(isPlayerAvailable),
@@ -1001,13 +1023,22 @@ function creditPossessionStats(offTeam, defTeam, isTD, isTurnover) {
       player.id === (nickelCB && nickelCB.id) || player.id === (dimeDB && dimeDB.id) ? 0.25 : 0);
     if (d) ensureStats(d).tackles += 1;
   }
-  if (Math.random() < 0.14) {
-    const rusher = rushEDGE && Math.random() < 0.7 ? rushEDGE :
-      pickBySnapShare(unique([
-        ...getTeamDepthOrder(defTeam, "DL").filter(isPlayerAvailable),
-        ...getTeamDepthOrder(defTeam, "LB").filter(isPlayerAvailable),
-        rushEDGE
-      ]), player => player.id === (rushEDGE && rushEDGE.id) ? 0.5 : 0);
+  const rushers = unique([...getTeamDepthOrder(defTeam, "DL").filter(isPlayerAvailable),
+    ...getTeamDepthOrder(defTeam, "LB").filter(isPlayerAvailable), rushEDGE]);
+  const rushRating = rushEDGE ? matchupRating([rushEDGE], ["passRush", "speedRush", "powerRush"]) :
+    matchupRating(rushers.slice(0, 4), ["passRush"]);
+  const quickPass = /West Coast|Quick/i.test(offensivePackage.scheme);
+  const mobile = /Scrambl|Improviser/i.test(qb.archetype || "") &&
+    getSubPackageAttribute(qb, "mobility") >= 90;
+  const containment = rushRating >= 94 && matchupRating(frontSeven, ["runDefense"]) >= 88;
+  const eliteRush = rushEDGE && rushEDGE.ovr >= 94;
+  const gravity = eliteRush ? 0.9 : 1;
+  const sackChance = progressionClamp(0.032 * (1 + (rushRating - protection) / 55) * gravity *
+    (quickPass && !containment ? 0.8 : 1) * (mobile && !containment ? 0.55 : 1), 0.004, 0.15);
+  for (let i = 0; i < passAtt; i++) {
+    if (Math.random() >= sackChance) continue;
+    const rusher = rushEDGE && Math.random() < (eliteRush ? 0.6 : 0.7) ? rushEDGE :
+      pickBySnapShare(rushers, player => player.id === (rushEDGE && rushEDGE.id) ? 0.5 : 0);
     if (rusher) { const s = ensureStats(rusher); s.sacks += 1; s.tackles += 1; }
   }
 }
@@ -1047,7 +1078,13 @@ function applyTrainingCampWear(team, year) {
   const protection = 1 - 0.2 * getMedicalScale(getMedicalRating(team)) -
     0.15 * getMedicalScale(team.medicalFacilities.conditioning);
   team.roster.forEach(player => {
-    player.campWear = Math.min(100, Math.round((15 + Math.random() * 20) * protection));
+    const veteranWear = team.campIntensity === "high" && player.age >= 29 ? 5 : 0;
+    player.campWear = Math.min(100, Math.round((15 + Math.random() * 20) * protection + veteranWear));
+    if (getAccruedSeasons(player) === 0) {
+      const growth = rand(1, 2);
+      if (Number.isFinite(player.awareness)) player.awareness = Math.min(99, player.awareness + growth);
+      if (Number.isFinite(player.playRecognition)) player.playRecognition = Math.min(99, player.playRecognition + growth);
+    }
   });
   team.campWearYear = year;
 }
@@ -1396,12 +1433,12 @@ function simSingleGame(game, isUserGame) {
 
     const roll = rand(1, 100) + (offPower - defPower);
     if (roll > 74 && possessionYds >= 38) {
-      creditPossessionStats(offTeam, defTeam, true, false);
+      creditPossessionStats(offTeam, defTeam, true, false, { quarter:qtr, lead:isHomeOff ? hScore-aScore : aScore-hScore });
       if (isHomeOff) hScore += 7; else aScore += 7;
       creditReturnStats(defTeam, "kickoff");
       if (isUserGame) logs.push({ type:"SCORE", qtr, text:`Q${qtr}: ${offTeam.name} touchdown (${possessionYds} yds)!` });
     } else if (roll > 48 && possessionYds >= 24) {
-      creditPossessionStats(offTeam, defTeam, false, false);
+      creditPossessionStats(offTeam, defTeam, false, false, { quarter:qtr, lead:isHomeOff ? hScore-aScore : aScore-hScore });
       if (isHomeOff) hScore += 3; else aScore += 3;
       const kicker = getTeamDepthPlayers(offTeam, "K", 1)[0];
       if (kicker) ensureStats(kicker).fgMade++;
@@ -1409,7 +1446,7 @@ function simSingleGame(game, isUserGame) {
       if (isUserGame) logs.push({ type:"SCORE", qtr, text:`Q${qtr}: ${offTeam.name} kicks a field goal.` });
     } else {
       const turnover = roll < 12;
-      creditPossessionStats(offTeam, defTeam, false, turnover);
+      creditPossessionStats(offTeam, defTeam, false, turnover, { quarter:qtr, lead:isHomeOff ? hScore-aScore : aScore-hScore });
       if (!turnover) creditReturnStats(defTeam, "punt");
       if (turnover && isUserGame) logs.push({ type:"SCORE", qtr, text:`Q${qtr}: ${offTeam.name} turns the ball over.` });
     }
@@ -1540,10 +1577,30 @@ const ALMANAC_POSITIONS = { QB:1, RB:1, WR:3, TE:1, OL:5, DL:4, LB:3, CB:2, S:2,
 const ALMANAC_RECORD_STATS = {
   "Passing Yards":"passYds", "Passing TDs":"passTD", "Rushing Yards":"rushYds",
   "Rushing TDs":"rushTD", "Receiving Yards":"recYds", "Receiving TDs":"recTD",
-  "Sacks":"sacks", "Interceptions":"defInts", "Tackles":"tackles", "Field Goals":"fgMade"
+  "Receptions":"rec", "Sacks":"sacks", "Interceptions":"defInts", "Tackles":"tackles", "Field Goals":"fgMade"
 };
 const ALMANAC_OFFENSE = ["QB", "RB", "WR", "TE", "OL"];
 const ALMANAC_DEFENSE = ["DL", "LB", "CB", "S"];
+
+function ensureHistoricalSeeds(state) {
+  const history = ensureLeagueHistory(state);
+  Object.entries(HISTORICAL_RECORDS_SEED).forEach(([scope, entries]) => {
+    entries.forEach(({ category, value, name, pos, teamId, year, isHistoricalSeed }) => {
+      const current = history.records[scope][category];
+      if (current && Number.isFinite(current.value) && current.value >= value) return;
+      const team = TEAMS_DATA[teamId];
+      history.records[scope][category] = {
+        holderId:`history-${name.toLowerCase().replace(/ /g, "-")}`, name, pos, teamId,
+        teamName:`${team.city} ${team.name}`, year, value, isHistoricalSeed
+      };
+    });
+  });
+  INAUGURAL_HOF_SEED.forEach(entry => {
+    if (!history.hallOfFame.some(existing => existing.playerId === entry.playerId))
+      history.hallOfFame.push({ ...entry, careerStats:{ ...entry.careerStats }, accolades:{ ...entry.accolades } });
+  });
+  return history;
+}
 
 function almanacTeamName(team) {
   return team ? `${team.city} ${team.name}` : "Unknown team";
@@ -1883,12 +1940,15 @@ function simWeek() {
 function getPlayerAskingTerms(player) {
   const marketAav = getPlayerMarketAav(player);
   const years = player.age >= 32 ? 1 : player.age >= 29 ? 2 : player.age <= 25 ? 4 : 3;
+  const discount = isLateVeteranFreeAgent(player) ? 0.82 : 1;
+  const baseMarket = discount === 1 ? marketAav : getPlayerMarketAav(player, true);
+  const askingAmount = multiplier => roundMoney(round1(baseMarket * multiplier) * discount);
   return {
     years,
-    baseSalary: round1(marketAav * 0.82),
-    signingBonus: round1(marketAav * years * 0.18),
-    playingTimeBonus: round1(marketAav * 0.06),
-    milestoneBonus: round1(marketAav * 0.06),
+    baseSalary: askingAmount(0.82),
+    signingBonus: askingAmount(years * 0.18),
+    playingTimeBonus: askingAmount(0.06),
+    milestoneBonus: askingAmount(0.06),
     marketAav
   };
 }
@@ -3827,6 +3887,45 @@ function applyAutomaticRestructures(team) {
   }
 }
 
+function ensureCpuCapCompliance() {
+  for (const team of G.teams.filter(candidate => candidate.id !== G.userTeamId)) {
+    while (getTeamCapInfo(team).space < 0) {
+      const deficit = -getTeamCapInfo(team).space;
+      const restructures = team.roster.map(player => ({ player, terms:getRestructureTerms(player, team) }))
+        .filter(entry => !entry.terms.reason && entry.terms.savings > 0)
+        .sort((a, b) => b.terms.savings - a.terms.savings);
+      const cuts = team.roster.filter(player => player.squad === "ACTIVE")
+        .map(player => ({ player, dead:getCutDeadCap(player) }))
+        .filter(entry => entry.dead.netSavingsNow > 0)
+        .sort((a, b) => a.dead.totalAccel - b.dead.totalAccel || a.player.ovr - b.player.ovr);
+      const restructure = restructures.find(entry => entry.terms.savings >= deficit);
+      const cut = cuts.find(entry => entry.dead.netSavingsNow >= deficit);
+      const choice = restructure || (!cut && restructures[0]);
+      if (choice) {
+        applyPlayerRestructure(team, choice.player);
+        G.news.unshift(`${team.city} ${team.name} restructured ${choice.player.name} for cap compliance.`);
+      } else {
+        const selected = cut || cuts[0];
+        if (!selected) return { team, deficit };
+        const player = selected.player;
+        team.deadCapCurrent = roundMoney(team.deadCapCurrent + selected.dead.totalAccel);
+        if (selected.dead.guaranteedBase) {
+          const paid = getPaidPlayerBaseSalary(player, team);
+          const remaining = Math.max(0, selected.dead.guaranteedBase - Math.min(paid, player.contract.baseSalary));
+          recordPlayerCashPayment(team, player, remaining, "guaranteedBase", getCurrentPlayerPaymentYear(), { debitCash:false });
+        }
+        team.roster.splice(team.roster.indexOf(player), 1);
+        player.previousTeamId = team.id;
+        player.compensatoryEligible = false;
+        player.contract.yearsLeft = 0;
+        G.freeAgents.push(player);
+        G.news.unshift(`${team.city} ${team.name} released ${player.name} for cap compliance.`);
+      }
+    }
+  }
+  return null;
+}
+
 function restructureContract(playerId, additionalVoidYears = 0) {
   const team = G.teams[G.userTeamId];
   const player = team.roster.find(candidate => candidate.id === playerId);
@@ -3947,6 +4046,7 @@ function startNextRegularSeason() {
     alert("Assign or release every drafted rookie before Week 1.");
     return false;
   }
+  const originalState = JSON.parse(JSON.stringify(G));
   for (let week = 0; week < 24; week++) G.teams.forEach(advanceMedicalWeek);
   signAiFreeAgents();
   G.teams.filter(team => team.id !== G.userTeamId).forEach(team => {
@@ -3991,6 +4091,13 @@ function startNextRegularSeason() {
       G.freeAgents.push(player);
     }
   });
+  const capFailure = ensureCpuCapCompliance();
+  if (capFailure) {
+    const message = `${capFailure.team.city} ${capFailure.team.name} cannot clear its ${fmtM(capFailure.deficit)} cap deficit.`;
+    G = originalState;
+    alert(message);
+    return false;
+  }
   G.year += 1; G.week = 1; G.phase = "REGULAR";
   G.freeAgents = G.freeAgents.filter(player => !player.undraftedFreeAgent ||
     (player.hiddenTraits && player.hiddenTraits.includes("ChipOnShoulder") && !player.chipDiscovered));
