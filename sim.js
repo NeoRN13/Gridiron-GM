@@ -9,6 +9,71 @@ const PENALTY_TYPES = [
 
 const OWNER_MANDATES = ["Rebuild/Develop", "Playoff Contender", "Championship Run"];
 
+function ensureSettingsDefaults(state) {
+  if (!state.settings || typeof state.settings !== "object" || Array.isArray(state.settings)) state.settings = {};
+  const settings = state.settings;
+  const keys = Object.keys(GM_DIFFICULTY_PRESETS.executive).filter(key => key !== "label");
+  const presetId = Object.prototype.hasOwnProperty.call(GM_DIFFICULTY_PRESETS, settings.difficultyPreset)
+    ? settings.difficultyPreset : "executive";
+  const selected = GM_DIFFICULTY_PRESETS[presetId];
+  keys.forEach(key => {
+    const valid = Object.values(GM_DIFFICULTY_PRESETS).some(preset => preset[key] === settings[key]);
+    if (!valid) settings[key] = selected[key];
+  });
+  const matchesSelected = keys.every(key => settings[key] === selected[key]);
+  settings.difficultyPreset = settings.difficultyPreset === "custom" || !matchesSelected ? "custom" : presetId;
+  return settings;
+}
+
+function getDisplayedPlayerOvr(player, viewerTeamId, settings) {
+  const base = player.isMaskedSleeper ? player.maskedOvr : player.ovr;
+  if (player.isMaskedSleeper) return base;
+  const mode = settings.showExactOvr;
+  const viewer = G && G.teams && G.teams.find(team => team.id === viewerTeamId);
+  const own = Boolean(viewer && viewer.roster.some(member => member.id === player.id));
+  if (mode === "all" || (mode === "own_roster" && own)) return base;
+  const seed = `${player.id}:${G ? G.year : 0}:${G ? G.week : 0}`;
+  let hash = 2166136261;
+  for (let i = 0; i < seed.length; i++) hash = Math.imul(hash ^ seed.charCodeAt(i), 16777619) >>> 0;
+  const magnitude = own ? hash % 4 : 6 + hash % 7;
+  let direction = (hash >>> 4) % 2 ? 1 : -1;
+  if (base + direction * magnitude > 99 || base + direction * magnitude < 0) direction *= -1;
+  return base + direction * magnitude;
+}
+
+function getSleeperScoutingOvr(player) {
+  return player.isMaskedSleeper ? player.maskedOvr : player.ovr;
+}
+
+function revealEligibleSleepers(state) {
+  const settings = ensureSettingsDefaults(state);
+  const players = [...state.teams.flatMap(team => team.roster), ...(state.freeAgents || [])];
+  const seen = new Set();
+  players.forEach(player => {
+    if (!player.isMaskedSleeper || !Number.isInteger(player.draftedBy) || seen.has(player.id)) return;
+    seen.add(player.id);
+    const seasonStarted = state.year >= player.draftYear && state.phase !== "OFFSEASON" &&
+      state.phase !== "CONTRACT_DECISIONS";
+    const eligible = settings.sleeperRevealPhase === "draft" ||
+      (settings.sleeperRevealPhase === "post_camp" && (state.year > player.draftYear || seasonStarted)) ||
+      (settings.sleeperRevealPhase === "week_4" && (state.year > player.draftYear ||
+        (seasonStarted && (state.phase !== "REGULAR" || state.week >= 4))));
+    if (!eligible) return;
+    player.isMaskedSleeper = false;
+    const team = state.teams.find(candidate => candidate.roster.some(member => member.id === player.id)) ||
+      state.teams.find(candidate => candidate.id === player.draftedBy);
+    state.news.unshift(`${team.city} ${team.name} discovered ${player.pos} ${player.name} is a hidden talent.`);
+  });
+}
+
+function ownerMandateMet(team) {
+  const madePlayoffs = Boolean(G.playoffs && Object.values(G.playoffs.seeds).some(entries =>
+    entries.some(entry => entry.teamId === team.id)));
+  const champion = Boolean(G.playoffs && G.playoffs.championId === team.id);
+  return team.owner.mandate === "Championship Run" ? champion :
+    team.owner.mandate === "Playoff Contender" ? madePlayoffs : team.wins >= 6;
+}
+
 function ownerPolicy(owner) {
   return OWNER_POLICIES[owner.archetype === "Win-Now" ? "Win-Now Meddler" : owner.archetype];
 }
@@ -50,11 +115,7 @@ function overrideOwnerMandate(mandate) {
 function evaluateOwnerSeason(team) {
   const owner = team.owner;
   if (owner.lastEvaluatedYear === G.year) return;
-  const madePlayoffs = Boolean(G.playoffs && Object.values(G.playoffs.seeds).some(entries =>
-    entries.some(entry => entry.teamId === team.id)));
-  const champion = Boolean(G.playoffs && G.playoffs.championId === team.id);
-  const met = owner.mandate === "Championship Run" ? champion :
-    owner.mandate === "Playoff Contender" ? madePlayoffs : team.wins >= 6;
+  const met = ownerMandateMet(team);
   const earnedIncentives = team.roster.reduce((sum, player) => sum + getEarnedIncentives(player), 0);
   const profitable = team.cash - getAnnualStaffCost(team.staff) - earnedIncentives -
     owner.staffAdvance >= owner.seasonOpeningCash;
@@ -317,14 +378,14 @@ function accountGmSeason() {
   gm.careerStats.playoffWins += playoffWins;
   gm.careerStats.championships += champion ? 1 : 0;
   gm.careerStats.seasons++;
-  const directiveMet = team.wins >= 9;
+  const directiveMet = ownerMandateMet(team);
   awardGmXp(team.wins * 10 + (directiveMet ? 30 : 0));
   G.gmOwner.approval = team.owner.approval;
   G.gmOwner.directive = team.owner.mandate;
   gm.age++;
   if (gm.protege) { gm.protege.age++; gm.protege.mentorshipYears++; }
   gm.lastAccountedYear = G.year;
-  if (team.owner.approval < 20) {
+  if (team.owner.approval < 20 && ensureSettingsDefaults(G).ownerFiring) {
     gm.jobOffer = { type:"new-team", teamIds:G.teams.filter(t => t.id !== team.id).slice(0, 3).map(t => t.id),
       contract:{ annualSalary:1.5, yearsRemaining:3, playoffBonus:0.5, champBonus:1 } };
   } else if (gm.contract.yearsRemaining === 0) {
@@ -608,7 +669,8 @@ function progressProspectScouting(team, prospect, report) {
   if (!report.estimateDirection) report.estimateDirection = Math.random() < 0.5 ? -1 : 1;
   const bias = report.estimateDirection * Math.max(1, Math.floor(radius / 2)) +
     (prospect.hiddenTraits && prospect.hiddenTraits.includes("WorkoutWarrior") ? 4 : 0);
-  report.ovrRange = [Math.max(40, prospect.ovr + bias - radius), Math.min(99, prospect.ovr + bias + radius)];
+  const scoutingOvr = getSleeperScoutingOvr(prospect);
+  report.ovrRange = [Math.max(40, scoutingOvr + bias - radius), Math.min(99, scoutingOvr + bias + radius)];
   report.potRange = [Math.max(40, prospect.pot + bias - radius), Math.min(99, prospect.pot + bias + radius)];
   report.combineUnlocked = report.scoutProgress >= 35;
   const physioRating = staff.headPhysio ? staff.headPhysio.rating : 40;
@@ -1100,6 +1162,7 @@ function prepareTeamForGame(team, game) {
 }
 
 function applyGameInjuries(team, opponent) {
+  const frequency = { low:0.65, realistic:1, brutal:1.35 }[ensureSettingsDefaults(G).injuryFrequency];
   team.roster.filter(player => player.squad === "ACTIVE" && isPlayerAvailable(player) && player.snapShare > 0)
     .forEach(player => {
       const existing = player.injury;
@@ -1107,7 +1170,7 @@ function applyGameInjuries(team, opponent) {
         const traits = [...(player.traits || []), ...(player.hiddenTraits || [])];
         let risk = 0.2 * (traits.includes("Ironbody") ? 0.7 : 1);
         risk *= 1 - 0.2 * getMedicalScale(getMedicalRating(team));
-        if (Math.random() < risk) {
+        if (Math.random() < risk * frequency) {
           existing.severity = "moderate";
           existing.weeksRemaining = rand(3, 5);
           existing.playingThrough = false;
@@ -1118,11 +1181,11 @@ function applyGameInjuries(team, opponent) {
       if (existing && existing.weeksRemaining > 0) return;
       const bodyArea = chooseInjuryBodyArea(player);
       const risk = getInjuryExposure(team, player, opponent, bodyArea, team.gameShortRest);
-      if (Math.random() < risk) {
+      if (Math.random() < risk * frequency) {
         player.injury = createGameInjury(player, bodyArea);
       } else if (Math.random() < ((G.phase === "REGULAR" && G.week <= 3 ? player.campWear / 100 * 0.006 : 0) +
           (team.gameShortRest ? 0.002 : 0)) * player.snapShare *
-          (1 - 0.2 * getMedicalScale(getMedicalRating(team)))) {
+          (1 - 0.2 * getMedicalScale(getMedicalRating(team))) * frequency) {
         player.injury = createGameInjury(player, "lower_soft", Math.random, true);
       }
     });
@@ -1797,6 +1860,7 @@ function simWeek() {
     if (completedWeek >= 7 && completedWeek <= 9) simulateCpuDeadlineTrades(completedWeek);
     if (completedWeek >= 12) evaluatePlayoffClinchStatus();
     G.week++;
+    revealEligibleSleepers(G);
     if (G.week > 18) {
       beginPostseason();
     }
@@ -2888,7 +2952,7 @@ function chooseAiDraftProspect(team) {
       const positionCount = team.roster.filter(player =>
         player.squad === "ACTIVE" && player.pos === prospect.pos).length;
       const need = Math.max(0, (POS_TARGETS[prospect.pos] || 0) - positionCount);
-      const scoutedOvr = (prospect.ovr * 0.55) + (prospect.draftGrade * 0.45);
+      const scoutedOvr = (getSleeperScoutingOvr(prospect) * 0.55) + (prospect.draftGrade * 0.45);
       const scoutedPot = (prospect.pot * 0.7) + (prospect.draftGrade * 0.3);
       const pick = G.draftPicks[G.draftPickIdx];
       const premium = pick && pick.round === 1 &&
@@ -2925,6 +2989,7 @@ function recordDraftSelection(team, pick, prospect) {
   prospect.draftPick = pick.pick;
   prospect.draftOverall = pick.overall;
   team.roster.push(prospect);
+  revealEligibleSleepers(G);
   pick.playerId = prospect.id;
   G.draftHistory.push({
     year: pick.year,
@@ -2962,7 +3027,8 @@ function getDraftTradeOffers(pick) {
     const offeredValue = offeredPicks.reduce((total, candidate) =>
       total + getDraftPickTradeValue(candidate.overall), 0);
     const requestedValue = getDraftPickTradeValue(pick.overall);
-    if (offeredValue < requestedValue * 1.05) return;
+    const difficulty = { lenient:0.85, standard:1, hardcore:1.18 }[ensureSettingsDefaults(G).tradeDifficulty];
+    if (offeredValue < requestedValue * 1.05 / difficulty) return;
     const teamChoice = chooseAiDraftProspect(team);
     if (!teamChoice || teamChoice.prospect.id !== target.prospect.id) return;
     offers.push({
@@ -3576,8 +3642,10 @@ function tradePlayers(team, player, partner, incoming, postJune1 = false, outgoi
   if (teamSpace < -0.000001 || partnerSpace < -0.000001) {
     return { accepted: false, reason: "Both teams must remain under the salary cap after the trade." };
   }
+  const difficulty = team.id === G.userTeamId
+    ? { lenient:0.85, standard:1, hardcore:1.18 }[ensureSettingsDefaults(G).tradeDifficulty] : 1;
   if (getPlayerTradeValue(player, partner) + getPlayerTradePickValue(outgoingPick) <
-      (getPlayerTradeValue(incoming, partner) + getPlayerTradePickValue(incomingPick)) * 0.9) {
+      (getPlayerTradeValue(incoming, partner) + getPlayerTradePickValue(incomingPick)) * 0.9 * difficulty) {
     return { accepted: false, reason: "The other team declined the trade based on player value, needs, and salary." };
   }
   const removeTransferredBonus = (contract, remainingBonus, paidBaseSalary) => {
@@ -3940,6 +4008,7 @@ function startNextRegularSeason() {
     ensureTeamGameplayState(t);
     applyTrainingCampWear(t, G.year);
   });
+  revealEligibleSleepers(G);
   G.schedule = generateSchedule(G.teams);
   G.scheduleRulesVersion = SCHEDULE_RULES_VERSION;
   saveGame(); render();

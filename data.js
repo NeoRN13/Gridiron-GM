@@ -1,4 +1,12 @@
 const SCHEMA_VERSION = 2;
+const GM_DIFFICULTY_PRESETS = {
+  front_office: { label:"Front Office", showExactOvr:"all", sleeperRevealPhase:"draft",
+    revealDurability:true, revealMotivation:true, injuryFrequency:"low", tradeDifficulty:"lenient", ownerFiring:false },
+  executive: { label:"Executive", showExactOvr:"own_roster", sleeperRevealPhase:"post_camp",
+    revealDurability:false, revealMotivation:false, injuryFrequency:"realistic", tradeDifficulty:"standard", ownerFiring:true },
+  blind_gm: { label:"Blind GM", showExactOvr:"foggy", sleeperRevealPhase:"week_4",
+    revealDurability:false, revealMotivation:false, injuryFrequency:"brutal", tradeDifficulty:"hardcore", ownerFiring:true }
+};
 const TEAMS_DATA = [
   { city:"Alder Bay", name:"Arrows", abbr:"ABY", conf:"Federal", div:"East", mkt:1.1, primary:"#2E7D32", secondary:"#DCE775" },
   { city:"Crownvale", name:"Kings", abbr:"CVL", conf:"Federal", div:"East", mkt:1.4, primary:"#6A1B9A", secondary:"#F2C94C" },
@@ -727,9 +735,11 @@ function genDraftClass(year) {
     prospect.lateRoundGem = false;
   });
   const choose = (pool, count) => pool.sort(() => Math.random() - 0.5).slice(0, count);
-  choose(prospects.slice(128), 3).forEach(prospect => {
+  choose(prospects.filter(prospect => prospect.projectedRound >= 5 && prospect.projectedRound <= 7), 3).forEach(prospect => {
     prospect.hiddenTraits.push("ChipOnShoulder");
-    prospect.ovr = rand(58, 64);
+    prospect.ovr = rand(71, 77);
+    prospect.maskedOvr = rand(57, 63);
+    prospect.isMaskedSleeper = true;
     prospect.pot = rand(80, 88);
     prospect.lateRoundGem = true;
   });
@@ -1056,7 +1066,7 @@ function ensureScheduleGameDays(schedule) {
   });
 }
 
-function initNewLeague(userTeamIdx = 31) {
+function initNewLeague(userTeamIdx = 31, settings = null) {
   const baseCap = 255.0;
   const starEligible = ["QB","RB","WR","TE","OL","DL","LB","CB","S"];
   const teams = TEAMS_DATA.map((t, idx) => {
@@ -1111,7 +1121,7 @@ function initNewLeague(userTeamIdx = 31) {
   });
 
   G = {
-    schemaVersion: SCHEMA_VERSION,
+    schemaVersion: SCHEMA_VERSION, settings: settings ? { ...settings } : {},
     year: 2026, week: 1, phase: "REGULAR", userTeamId: userTeamIdx,
     offseasonStage: null,
     scheduleRulesVersion: SCHEDULE_RULES_VERSION,
@@ -1125,6 +1135,7 @@ function initNewLeague(userTeamIdx = 31) {
     gmOwner: { approval: 50, directive: "Win at least 9 regular-season games" },
     news: ["2026 Season Ready! Manage your 53-man active roster, 16-man practice squad, cap rollover, and stadium revenue."]
   };
+  ensureSettingsDefaults(G);
   G.scoutingReports = createScoutingReports(G.teams, G.draftClass);
   ensureLeagueHistory();
   G.teams.forEach(team => { ensureTeamGameplayState(team); applyTrainingCampWear(team, G.year); });
