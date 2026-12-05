@@ -278,7 +278,8 @@ test("midseason trade keeps paid salary on the old cap and allows restructuring 
     for (let week=1;week<=9;week++) {
       G.week=week; recordRegularWeekCash(team,G.year,week); recordRegularWeekCash(partner,G.year,week);
     }
-    G.week=10; globalThis.trade=tradePlayers(team,player,partner,incoming);
+    G.week=9; globalThis.trade=tradePlayers(team,player,partner,incoming);
+    G.week=10;
     globalThis.restructure=applyPlayerRestructure(partner,player);
     for (let week=10;week<=18;week++) { G.week=week; recordRegularWeekCash(partner,G.year,week); }`);
   assert.equal(run("trade.accepted && restructure.accepted"), true);
@@ -2706,6 +2707,8 @@ test("full regular season advances through the league playoff bracket", async ()
   vm.runInContext("simWeek()", context);
 
   assert.equal(league().phase, "CONTRACT_DECISIONS");
+  assert.ok(league().teams.every(team => team.clinchStatus === null),
+    "clinch status should reset at the offseason boundary");
   assert.equal(league().offseasonStage, "RESIGNING");
   assert.notEqual(league().playoffs.championId, null);
   assert.equal(league().champions[0].teamId, league().playoffs.championId);
@@ -2849,4 +2852,191 @@ test("full regular season advances through the league playoff bracket", async ()
       `${team.city} ${team.name} should replenish its active roster`);
   });
   await vm.runInContext("saveWriteQueue", context);
+});
+
+test("trade deadline permits offseason and Weeks 1-9 trades but locks Weeks 10-18 and playoffs", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  run(`G.leagueBaseCap=10000;
+    globalThis.team=G.teams[0]; globalThis.partner=G.teams[1];
+    globalThis.player=team.roster[0]; globalThis.incoming=partner.roster[0];
+    player.pos=incoming.pos='QB'; player.ovr=incoming.ovr=82;
+    player.pot=incoming.pot=85; player.age=incoming.age=27;
+    player.contract={yearsLeft:3,baseSalary:1,proratedBonus:0};
+    incoming.contract={yearsLeft:3,baseSalary:1,proratedBonus:0};
+    team.roster=[player]; partner.roster=[incoming];
+    team.depthChart={}; partner.depthChart={};
+    G.phase='REGULAR'; G.week=1;`);
+  assert.equal(run("isTradeWindowOpen()"), true);
+  run("G.week=9");
+  assert.equal(run("tradePlayers(team,player,partner,incoming).accepted"), true);
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(Array.from({length:9},(_,index) => {
+    G.phase='REGULAR'; G.week=index+10; return isTradeWindowOpen();
+  }))`)), Array(9).fill(false));
+  run("G.week=10");
+  run("globalThis.lockedPick=team.draftPicks[0]");
+  assert.equal(run("isTradeWindowOpen()"), false);
+  assert.equal(run("tradePlayers(team,team.roster[0],partner,partner.roster[0]).accepted"), false);
+  assert.equal(run("tradePlayers(team,team.roster[0],partner,partner.roster[0],false,globalThis.lockedPick,null).accepted"), false);
+  assert.equal(run("globalThis.lockedPick.currentTeamId===team.id"), true);
+  assert.match(run("viewTradeHub()"), /Trade Deadline Passed \(Reopens in Offseason\)/);
+  assert.match(run("viewTradeHub()"), /disabled onclick="openPlayerTradeModal/);
+  run("G.phase='POSTSEASON'");
+  assert.equal(run("isTradeWindowOpen()"), false);
+  assert.equal(run("tradePlayers(team,team.roster[0],partner,partner.roster[0]).accepted"), false);
+  run("G.phase='CONTRACT_DECISIONS'");
+  assert.equal(run("isTradeWindowOpen()"), true);
+  run("G.phase='OFFSEASON'; G.offseasonStage='DRAFT'");
+  assert.equal(run("isTradeWindowOpen()"), true);
+  assert.equal(run("tradePlayers(team,team.roster[0],partner,partner.roster[0]).accepted"), true);
+});
+
+test("CPU deadline teams trade expiring veterans for draft picks in Weeks 7-9", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  run(`G.leagueBaseCap=10000; G.phase='REGULAR'; G.week=7; G.userTeamId=31;
+    globalThis.buyer=G.teams[0]; globalThis.seller=G.teams[1];
+    buyer.wins=6; buyer.losses=4; seller.wins=2; seller.losses=8;
+    G.teams.filter(team => team.id !== buyer.id && team.id !== seller.id).forEach(team => team.roster=[]);
+    globalThis.starter=buyer.roster[0]; globalThis.replacement=buyer.roster[1];
+    globalThis.veteran=seller.roster[0];
+    for (const player of [starter,replacement,veteran]) {
+      player.pos='WR'; player.squad='ACTIVE'; player.contract={yearsLeft:3,baseSalary:1,proratedBonus:0};
+    }
+    starter.ovr=90; starter.pot=92; starter.age=26;
+    replacement.ovr=65; replacement.pot=70; replacement.age=24;
+    veteran.ovr=88; veteran.pot=88; veteran.age=31; veteran.contract.yearsLeft=1;
+    buyer.roster=[starter,replacement]; seller.roster=[veteran];
+    buyer.depthChart={}; seller.depthChart={};
+    globalThis.pick=buyer.draftPicks.find(candidate => candidate.round===1);`);
+  assert.equal(run("simulateCpuDeadlineTrades(10)"), 0);
+  assert.equal(run("simulateCpuDeadlineTrades(7)"), 1);
+  assert.equal(run("seller.roster.includes(veteran)"), false);
+  assert.equal(run("seller.roster.includes(replacement)"), true);
+  assert.equal(run("seller.draftPicks.includes(globalThis.pick)"), true);
+  assert.equal(run("buyer.draftPicks.includes(globalThis.pick)"), false);
+});
+
+test("playoff clinch evaluator conservatively identifies z, y, x, and e outcomes", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  const setRecords = (target, targetWins, equalWins, equalIds, higherId, higherWins, equalIdWins = equalWins) => {
+    run(`G.phase='REGULAR'; G.week=12; G.schedule=[];
+      G.teams.forEach(team => { team.wins=0; team.losses=12; team.clinchStatus=null; });
+      G.teams.filter(team => team.conf==='Federal').forEach(team => team.wins=${equalWins});
+      G.teams[${target}].wins=${targetWins};
+      [${equalIds.join(",")}].forEach(id => G.teams[id].wins=${equalIdWins});
+      ${higherId === null ? "" : `G.teams[${higherId}].wins=${higherWins};`}
+      evaluatePlayoffClinchStatus();`);
+  };
+  setRecords(0, 12, 11, [], null, 0);
+  assert.equal(run("G.teams[0].clinchStatus"), "z");
+  run(`G.teams.forEach(team => { team.wins=0; team.losses=12; team.clinchStatus=null; });
+    G.teams[0].wins=12;
+    G.schedule=[Array.from({length:13}, () => ({homeId:0,awayId:1,played:false}))];
+    evaluatePlayoffClinchStatus();`);
+  assert.notEqual(run("G.teams[0].clinchStatus"), "z",
+    "an opponent with enough remaining games must prevent a premature #1-seed clinch");
+  setRecords(4, 12, 10, [], 0, 13);
+  assert.equal(run("G.teams[4].clinchStatus"), "y");
+  setRecords(8, 10, 0, [0,1,2,3,4,9], null, 0, 10);
+  assert.equal(run("G.teams[8].clinchStatus"), "x");
+  setRecords(15, 1, 8, [], null, 0);
+  assert.equal(run("G.teams[15].clinchStatus"), "e");
+  assert.match(run("viewLeague()"), /Eliminated/);
+});
+
+test("depth chart migration, manual moves, and auto-sort preserve natural positions", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  run(`globalThis.team=G.teams[0];
+    delete team.depthChart; delete team.subPackages; delete team.clinchStatus;
+    delete team.lateSeasonYouthRotation; ensureTeamGameplayState(team);
+    globalThis.wrs=team.roster.filter(player => player.pos==='WR' && player.squad==='ACTIVE');
+    globalThis.veteran=wrs[0]; globalThis.young=wrs[1];
+    team.roster.filter(player => player.pos==='WR').forEach(player => {
+      player.ovr=50; player.pot=50; player.age=29;
+    });
+    veteran.ovr=80; veteran.pot=80; veteran.age=30;
+    young.ovr=77; young.pot=95; young.age=24;
+    team.depthChart=createDefaultDepthChart(team.roster);
+    team.depthChart.WR=[veteran.id,young.id];
+    globalThis.corner=team.roster.find(player => player.pos==='CB' && player.squad==='ACTIVE');
+    globalThis.migration={depth:Boolean(team.depthChart),sub:Boolean(team.subPackages),rotation:team.lateSeasonYouthRotation,status:team.clinchStatus};`);
+  assert.deepEqual(JSON.parse(run("JSON.stringify(migration)")), {
+    depth: true, sub: true, rotation: "auto", status: null
+  });
+  assert.equal(run("moveDepthChartPlayer(team.id,'WR',young.id,-1)"), true);
+  assert.equal(run("team.depthChart.WR[0]===young.id"), true);
+  run("autoSortDepthChart(team.id,'best')");
+  assert.equal(run("team.depthChart.WR[0]===veteran.id"), true);
+  run("autoSortDepthChart(team.id,'youth')");
+  assert.equal(run("team.depthChart.WR[0]===young.id"), true);
+  assert.equal(run("assignDepthChartPosition(team.id,corner.id,'WR')"), true);
+  assert.equal(run("team.depthChart.WR.includes(corner.id)"), true);
+  run("autoSortDepthChart(team.id,'best')");
+  assert.equal(run("team.depthChart.WR.includes(corner.id)"), false);
+  assert.equal(run("team.depthChart.CB.includes(corner.id)"), true);
+  assert.equal(run("resetDepthChartToCoachDefault(team.id)"), true);
+  assert.match(run("viewDepthChart()"), /Situational &amp; Sub-Packages/);
+  assert.match(run("viewDepthChart()"), /Auto-Sort: Develop Youth/);
+});
+
+test("sub-package specialists receive role-specific snaps and statistical opportunities", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  run(`G.phase='REGULAR'; G.week=1;
+    globalThis.off=G.teams[0]; globalThis.def=G.teams[1];
+    off.roster=[genPlayer('QB'),genPlayer('RB'),genPlayer('RB'),genPlayer('RB'),
+      genPlayer('WR'),genPlayer('WR'),genPlayer('WR'),genPlayer('WR'),genPlayer('TE')];
+    def.roster=[genPlayer('DL'),genPlayer('DL'),genPlayer('LB'),genPlayer('LB'),
+      genPlayer('CB'),genPlayer('CB'),genPlayer('CB'),genPlayer('CB'),genPlayer('S'),genPlayer('S')];
+    off.roster.forEach(player => { player.squad='ACTIVE'; player.ovr=75; });
+    def.roster.forEach(player => { player.squad='ACTIVE'; player.ovr=75; });
+    off.depthChart=createDefaultDepthChart(off.roster); def.depthChart=createDefaultDepthChart(def.roster);
+    globalThis.slot=off.roster.filter(player => player.pos==='WR')[3];
+    globalThis.receivingBack=off.roster.filter(player => player.pos==='RB')[2];
+    globalThis.nickel=def.roster.filter(player => player.pos==='CB')[3];
+    globalThis.returner=off.roster.filter(player => player.pos==='WR')[0];
+    off.subPackages.slotWR=slot.id; off.subPackages.thirdDownRB=receivingBack.id;
+    def.subPackages.nickelCB=nickel.id; off.subPackages.kickReturner=returner.id;
+    off.subPackages.puntReturner=returner.id;
+    updateTeamSnapShares(off); updateTeamSnapShares(def);
+    for (let i=0;i<250;i++) creditPossessionStats(off,def,true,false);
+    creditReturnStats(off,'kickoff'); creditReturnStats(off,'punt');`);
+  assert.ok(run("slot.stats.recTargets > 0 && slot.stats.rec > 0"));
+  assert.ok(run("receivingBack.stats.recTargets > 0 && receivingBack.stats.rec > 0"));
+  assert.ok(run("nickel.stats.tackles > 0"));
+  assert.ok(run("slot.snapShare > 0 && receivingBack.snapShare > 0 && nickel.snapShare > 0"));
+  assert.equal(run("returner.stats.kickReturns"), 1);
+  assert.equal(run("returner.stats.puntReturns"), 1);
+});
+
+test("late-season auto rotation increases young backup shares after elimination or a Week 18 bye", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  run(`globalThis.team=G.teams[0]; G.userTeamId=team.id;
+    globalThis.veteran=team.roster.find(player=>player.pos==='RB');
+    globalThis.young=team.roster.find(player=>player.pos==='RB' && player.id!==veteran.id);
+    team.roster=[veteran,young]; veteran.age=30; young.age=24;
+    team.depthChart={RB:[veteran.id,young.id]}; team.subPackages=createDefaultSubPackages();
+    team.lateSeasonYouthRotation='auto'; G.phase='REGULAR'; G.week=14; team.clinchStatus='e';
+    globalThis.baseVeteran=getPlayerSnapShare(team,veteran);
+    globalThis.baseYoung=getPlayerSnapShare(team,young);
+    G.week=15; updateTeamSnapShares(team);
+    globalThis.eliminatedVeteran=veteran.snapShare; globalThis.eliminatedYoung=young.snapShare;
+    globalThis.hubBanner=viewHub(); globalThis.chartBanner=viewDepthChart();
+    G.week=18; team.clinchStatus='z'; updateTeamSnapShares(team);
+    globalThis.seedVeteran=veteran.snapShare; globalThis.seedYoung=young.snapShare;
+    team.lateSeasonYouthRotation='off'; updateTeamSnapShares(team);
+    globalThis.offYoung=young.snapShare;`);
+  assert.equal(run("baseVeteran"), 0.78);
+  assert.equal(run("baseYoung"), 0.42);
+  assert.equal(run("eliminatedVeteran"), 0.53);
+  assert.equal(run("eliminatedYoung"), 0.67);
+  assert.match(run("hubBanner"), /Eliminated from Playoffs — Youth Evaluation Rotation Active/);
+  assert.match(run("chartBanner"), /Eliminated from Playoffs — Youth Evaluation Rotation Active/);
+  assert.equal(run("seedVeteran"), 0.53);
+  assert.equal(run("seedYoung"), 0.67);
+  assert.equal(run("offYoung"), 0.42);
 });

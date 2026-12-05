@@ -35,6 +35,21 @@ const TEAMS_DATA = [
 ];
 
 const POS_TARGETS = { QB:3, RB:4, WR:6, TE:3, OL:9, DL:8, LB:7, CB:6, S:4, K:1, P:1, LS:1 };
+const DEPTH_CHART_POSITIONS = Object.keys(POS_TARGETS);
+const SUB_PACKAGE_POSITIONS = {
+  slotWR: ["WR","TE","RB"],
+  thirdDownRB: ["RB"],
+  goalLineRB: ["RB"],
+  nickelCB: ["CB","S"],
+  dimeDB: ["CB","S","LB"],
+  rushEDGE: ["DL","LB"],
+  kickReturner: ["WR","RB","CB","S"],
+  puntReturner: ["WR","RB","CB","S"]
+};
+const SUB_PACKAGE_KEYS = [
+  "slotWR", "thirdDownRB", "goalLineRB", "nickelCB", "dimeDB",
+  "rushEDGE", "kickReturner", "puntReturner"
+];
 const POSITION_MARKET_AAV = { QB:42, RB:15, WR:29, TE:20, OL:24, DL:26, LB:19, CB:25, S:17, K:4, P:3, LS:1.5 };
 const SCHEDULE_RULES_VERSION = 3;
 const MAX_SAVE_SLOTS = 5;
@@ -165,6 +180,51 @@ const pick = arr => arr[Math.floor(Math.random() * arr.length)];
 const round1 = n => Math.round(n * 10) / 10;
 const roundMoney = n => Math.round(n * 1000000) / 1000000;
 const fmtM = n => (n < 0 ? "-$" : "$") + Math.abs(n).toFixed(1) + "M";
+function createDefaultDepthChart(roster) {
+  return Object.fromEntries(DEPTH_CHART_POSITIONS.map(position => [
+    position,
+    roster.filter(player => player.squad === "ACTIVE" && player.pos === position)
+      .sort((a, b) => b.ovr - a.ovr).map(player => player.id)
+  ]));
+}
+function createDefaultSubPackages() {
+  return Object.fromEntries(SUB_PACKAGE_KEYS.map(key => [key, null]));
+}
+function ensureTeamGameplayState(team) {
+  if (!team || !Array.isArray(team.roster)) return;
+  if (!["x", "y", "z", "e"].includes(team.clinchStatus)) team.clinchStatus = null;
+  if (!["auto", "always", "off"].includes(team.lateSeasonYouthRotation)) {
+    team.lateSeasonYouthRotation = "auto";
+  }
+  if (!team.depthChart || typeof team.depthChart !== "object" || Array.isArray(team.depthChart)) {
+    team.depthChart = createDefaultDepthChart(team.roster);
+  }
+  const activeById = new Map(team.roster.filter(player => player.squad === "ACTIVE")
+    .map(player => [player.id, player]));
+  const assigned = new Set();
+  DEPTH_CHART_POSITIONS.forEach(position => {
+    const savedOrder = Array.isArray(team.depthChart[position]) ? team.depthChart[position] : [];
+    team.depthChart[position] = savedOrder.filter(id => {
+      if (!activeById.has(id) || assigned.has(id)) return false;
+      assigned.add(id);
+      return true;
+    });
+  });
+  team.roster.filter(player => player.squad === "ACTIVE" && !assigned.has(player.id))
+    .forEach(player => {
+      if (!team.depthChart[player.pos]) team.depthChart[player.pos] = [];
+      team.depthChart[player.pos].push(player.id);
+      assigned.add(player.id);
+    });
+  if (!team.subPackages || typeof team.subPackages !== "object" || Array.isArray(team.subPackages)) {
+    team.subPackages = createDefaultSubPackages();
+  }
+  SUB_PACKAGE_KEYS.forEach(key => {
+    const playerId = team.subPackages[key];
+    const player = activeById.get(playerId);
+    if (!player || !SUB_PACKAGE_POSITIONS[key].includes(player.pos)) team.subPackages[key] = null;
+  });
+}
 function createGmProfile(details = {}) {
   const background = Object.prototype.hasOwnProperty.call(GM_SKILL_TREE, details.background) ? details.background : "FormerPlayer";
   return {
@@ -430,6 +490,7 @@ function genPlayer(pos, isRookie = false, tier = "depth") {
     archetype: pick(archetype.archetypes),
     xp: 0,
     skillPoints: 0,
+    snapShare: 0,
     archetypeBuckets: createArchetypeBuckets(pos),
     traits: generateContractTraits(),
     hiddenTraits: HIDDEN_TRAITS.filter(trait =>
@@ -948,6 +1009,8 @@ function initNewLeague(userTeamIdx = 31) {
       id: idx, city: t.city, name: t.name, abbr: t.abbr, conf: t.conf, div: t.div,
       marketSize: t.mkt, primary: t.primary, secondary: t.secondary,
       wins: 0, losses: 0, pf: 0, pa: 0,
+      clinchStatus: null, depthChart: createDefaultDepthChart(roster),
+      subPackages: createDefaultSubPackages(), lateSeasonYouthRotation: "auto",
       cash: 85.0, rolloverCap: round1(rand(4, 15)),
       deadCapCurrent: 0, deadCapNext: 0, postJune1CutsRemaining: 2,
       schemes: createTeamSchemes(),

@@ -604,14 +604,220 @@ function progressProspectScouting(team, prospect, report) {
   report.medicalUnlocked = report.scoutProgress + physioRating / 2 >= 100;
 }
 
+function getTeamDepthOrder(team, position) {
+  ensureTeamGameplayState(team);
+  return team.depthChart[position].map(id => team.roster.find(player =>
+    player.id === id && player.squad === "ACTIVE")).filter(Boolean);
+}
+
+function getDefenseFrontProfile(team) {
+  const scheme = team.staff && team.staff.dc && team.staff.dc.preferredScheme ||
+    team.schemes && team.schemes.defenseFront || "Multiple Hybrid";
+  if (scheme.includes("3-4")) return { label: "3-4", dl: 3, lb: 4, cb: 2, s: 2 };
+  if (scheme.includes("4-2-5")) return { label: "4-2-5", dl: 4, lb: 2, cb: 3, s: 2 };
+  return { label: "4-3", dl: 4, lb: 3, cb: 2, s: 2 };
+}
+
+function getOffensePackageProfile(team) {
+  const scheme = team.staff && team.staff.oc && team.staff.oc.preferredScheme ||
+    team.staff && team.staff.hc && team.staff.hc.preferredScheme ||
+    team.schemes && team.schemes.offense || "West Coast Zone";
+  if (scheme === "Air Raid") return { scheme, rb: 1, wr: 4, te: 1, ol: 5 };
+  if (scheme === "Ground and Pound") return { scheme, rb: 2, wr: 2, te: 2, ol: 5 };
+  return { scheme, rb: 1, wr: 3, te: 1, ol: 5 };
+}
+
+function getSubPackageCandidates(team, key) {
+  const positions = SUB_PACKAGE_POSITIONS[key];
+  if (!positions || !team) return [];
+  return team.roster.filter(player => player.squad === "ACTIVE" && positions.includes(player.pos))
+    .sort((a, b) => b.ovr - a.ovr);
+}
+
+function setSubPackageSpecialist(teamId, key, playerId) {
+  const team = G.teams[teamId];
+  if (!team || !Object.prototype.hasOwnProperty.call(SUB_PACKAGE_POSITIONS, key)) return false;
+  ensureTeamGameplayState(team);
+  if (playerId === "" || playerId === null) {
+    team.subPackages[key] = null;
+    return true;
+  }
+  const player = getSubPackageCandidates(team, key).find(candidate => candidate.id === playerId);
+  if (!player) return false;
+  team.subPackages[key] = player.id;
+  return true;
+}
+
+function setTeamYouthRotation(teamId, mode) {
+  const team = G.teams[teamId];
+  if (!team || !["auto", "always", "off"].includes(mode)) return false;
+  team.lateSeasonYouthRotation = mode;
+  return true;
+}
+
+function moveDepthChartPlayer(teamId, position, playerId, direction) {
+  const team = G.teams[teamId];
+  if (!team || !DEPTH_CHART_POSITIONS.includes(position) ||
+      ![-1, 1].includes(direction)) return false;
+  ensureTeamGameplayState(team);
+  const player = team.roster.find(candidate => candidate.id === playerId && candidate.squad === "ACTIVE");
+  if (!player) return false;
+  const order = team.depthChart[position];
+  let index = order.indexOf(playerId);
+  if (index < 0) {
+    DEPTH_CHART_POSITIONS.forEach(key => {
+      team.depthChart[key] = team.depthChart[key].filter(id => id !== playerId);
+    });
+    index = direction < 0 ? 0 : order.length;
+    order.splice(index, 0, playerId);
+    return true;
+  }
+  const nextIndex = index + direction;
+  if (nextIndex < 0 || nextIndex >= order.length) return false;
+  [order[index], order[nextIndex]] = [order[nextIndex], order[index]];
+  return true;
+}
+
+function assignDepthChartPosition(teamId, playerId, position) {
+  const team = G.teams[teamId];
+  if (!team || !DEPTH_CHART_POSITIONS.includes(position)) return false;
+  ensureTeamGameplayState(team);
+  const player = team.roster.find(candidate => candidate.id === playerId && candidate.squad === "ACTIVE");
+  if (!player) return false;
+  DEPTH_CHART_POSITIONS.forEach(key => {
+    team.depthChart[key] = team.depthChart[key].filter(id => id !== playerId);
+  });
+  team.depthChart[position].push(playerId);
+  return true;
+}
+
+function autoSortDepthChart(teamId, mode = "best") {
+  const team = G.teams[teamId];
+  if (!team || !["best", "youth"].includes(mode)) return false;
+  ensureTeamGameplayState(team);
+  team.depthChart = createDefaultDepthChart(team.roster);
+  if (mode === "youth") DEPTH_CHART_POSITIONS.forEach(position => {
+    const order = team.depthChart[position];
+    for (let index = 1; index < order.length; index++) {
+      const current = team.roster.find(player => player.id === order[index]);
+      const ahead = team.roster.find(player => player.id === order[index - 1]);
+      if (current && ahead && current.age <= 24 && current.pot >= 85 &&
+          ahead.age > 24 && ahead.ovr - current.ovr <= 5 && current.pot > ahead.pot) {
+        [order[index - 1], order[index]] = [order[index], order[index - 1]];
+      }
+    }
+  });
+  assignBestSubPackages(team);
+  return true;
+}
+
+function resetDepthChartToCoachDefault(teamId) {
+  return autoSortDepthChart(teamId, "best");
+}
+
+function getSubPackageAttribute(player, key) {
+  const value = player[key];
+  if (Number.isFinite(value) && value > 0) return value;
+  return player.ovr || 0;
+}
+
+function getSubPackageScore(player, slot) {
+  const score = keys => keys.reduce((total, key) => total + getSubPackageAttribute(player, key), 0) / keys.length;
+  const stat = player.stats || {};
+  if (slot === "slotWR") return score(["speed","agility","routeRunning","hands"]) + (stat.recYds || 0) / 100;
+  if (slot === "thirdDownRB") return score(["receiving","speed","agility"]) + (stat.recYds || 0) / 100;
+  if (slot === "goalLineRB") return score(["power","strength","elusiveness"]);
+  if (slot === "nickelCB") return score(["manCoverage","zoneCoverage","agility"]);
+  if (slot === "dimeDB") return score(["awareness","manCoverage","zoneCoverage"]);
+  if (slot === "rushEDGE") return score(["passRush","speedRush","powerRush","strength"]);
+  if (slot === "kickReturner") return score(["speed","acceleration","agility"]);
+  return score(["agility","hands","awareness"]);
+}
+
+function assignBestSubPackages(team) {
+  ensureTeamGameplayState(team);
+  Object.keys(SUB_PACKAGE_POSITIONS).forEach(key => {
+    const best = getSubPackageCandidates(team, key).sort((a, b) =>
+      getSubPackageScore(b, key) - getSubPackageScore(a, key))[0];
+    team.subPackages[key] = best ? best.id : null;
+  });
+}
+
+function getSubPackagePlayer(team, key) {
+  ensureTeamGameplayState(team);
+  const playerId = team.subPackages[key];
+  const player = getSubPackageCandidates(team, key).find(candidate =>
+    candidate.id === playerId && isPlayerAvailable(candidate));
+  return player || null;
+}
+
+function isLateSeasonYouthRotationActive(team) {
+  if (!team || G.phase !== "REGULAR" || G.week < 15 || G.week > 18 ||
+      team.lateSeasonYouthRotation === "off") return false;
+  if (team.lateSeasonYouthRotation === "always") return true;
+  return team.clinchStatus === "e" || (G.week === 18 && team.clinchStatus === "z");
+}
+
+function getTeamPlayerDepthRank(team, player) {
+  ensureTeamGameplayState(team);
+  for (const position of DEPTH_CHART_POSITIONS) {
+    const rank = team.depthChart[position].indexOf(player.id);
+    if (rank >= 0) return { position, rank };
+  }
+  return { position: player.pos, rank: 99 };
+}
+
+function getPlayerSnapShare(team, player) {
+  if (player.squad !== "ACTIVE" || !isPlayerAvailable(player)) return 0;
+  const { rank } = getTeamPlayerDepthRank(team, player);
+  const shares = [0.78, 0.42, 0.22, 0.12];
+  let share = shares[Math.min(rank, shares.length - 1)];
+  const assignedSpecialty = Object.values(team.subPackages).includes(player.id);
+  if (assignedSpecialty) share = Math.min(0.95, share + 0.12);
+  if (isLateSeasonYouthRotationActive(team)) {
+    if (player.age <= 24 && rank > 0) share = Math.min(0.9, share + 0.25);
+    else if (player.age > 24 && rank === 0) share = Math.max(0.4, share - 0.25);
+  }
+  return Math.round(share * 100) / 100;
+}
+
+function getTeamDepthPlayers(team, position, count) {
+  return getTeamDepthOrder(team, position).filter(isPlayerAvailable).slice(0, count);
+}
+
+function pickBySnapShare(players, extraWeight = null) {
+  if (!players.length) return null;
+  const weights = players.map(player => Math.max(0.05, player.snapShare || 0.1) +
+    (extraWeight ? extraWeight(player) : 0));
+  const total = weights.reduce((sum, weight) => sum + weight, 0);
+  let roll = Math.random() * total;
+  for (let index = 0; index < players.length; index++) {
+    roll -= weights[index];
+    if (roll < 0) return players[index];
+  }
+  return players[players.length - 1];
+}
+
+function updateTeamSnapShares(team) {
+  ensureTeamGameplayState(team);
+  team.roster.filter(player => player.squad === "ACTIVE").forEach(player => {
+    player.snapShare = getPlayerSnapShare(team, player);
+  });
+}
+
 function getTeamUnitRatings(team) {
-  const active = team.roster.filter(p => p.squad === "ACTIVE" && isPlayerAvailable(p));
-  const topAvg = (positions, count) => {
-    const pool = active.filter(p => positions.includes(p.pos)).sort((a,b) => getEffectiveOvr(b) - getEffectiveOvr(a)).slice(0, count);
-    return pool.length ? pool.reduce((s, p) => s + getEffectiveOvr(p), 0) / pool.length : 60;
+  updateTeamSnapShares(team);
+  const topAvg = (position, count) => {
+    const pool = getTeamDepthPlayers(team, position, count);
+    return pool.length ? pool.reduce((sum, player) => sum + getEffectiveOvr(player), 0) / pool.length : 60;
   };
-  const off = (topAvg(["QB"],1)*1.6 + topAvg(["RB"],1) + topAvg(["WR"],3) + topAvg(["TE"],1) + topAvg(["OL"],5)) / 5.6;
-  const def = (topAvg(["DL"],4) + topAvg(["LB"],3) + topAvg(["CB"],3) + topAvg(["S"],2)) / 4;
+  const front = getDefenseFrontProfile(team);
+  const packageProfile = getOffensePackageProfile(team);
+  const off = (topAvg("QB",1)*1.6 + topAvg("RB",packageProfile.rb) +
+    topAvg("WR",packageProfile.wr) + topAvg("TE",packageProfile.te) +
+    topAvg("OL",packageProfile.ol)) /
+    5.6;
+  const def = (topAvg("DL",front.dl) + topAvg("LB",front.lb) + topAvg("CB",front.cb) + topAvg("S",front.s)) / 4;
   const careerBoost = team.id === G.userTeamId
     ? ((team.gmRosterMorale === undefined ? 50 : team.gmRosterMorale) - 50) / 10 -
       (team.gmRosterFatigue || 0) / 5 : 0;
@@ -622,14 +828,31 @@ function getTeamUnitRatings(team) {
 }
 
 function creditPossessionStats(offTeam, defTeam, isTD, isTurnover) {
-  const getStarters = (team, positions, count) =>
-    team.roster.filter(p => p.squad === "ACTIVE" && isPlayerAvailable(p) && positions.includes(p.pos))
-               .sort((a,b) => getEffectiveOvr(b) - getEffectiveOvr(a)).slice(0, count);
-
-  const qb = getStarters(offTeam, ["QB"], 1)[0];
-  const rbs = getStarters(offTeam, ["RB"], 2);
-  const targets = getStarters(offTeam, ["WR","TE","RB"], 5);
-  const defenders = getStarters(defTeam, ["DL","LB","CB","S"], 11);
+  const offensivePackage = getOffensePackageProfile(offTeam);
+  const qb = getTeamDepthPlayers(offTeam, "QB", 1)[0];
+  const rbs = getTeamDepthOrder(offTeam, "RB").filter(isPlayerAvailable);
+  const slotWR = getSubPackagePlayer(offTeam, "slotWR");
+  const receivingRB = getSubPackagePlayer(offTeam, "thirdDownRB");
+  const goalLineRB = getSubPackagePlayer(offTeam, "goalLineRB");
+  const profile = getDefenseFrontProfile(defTeam);
+  const baseDefenders = [
+    ...getTeamDepthOrder(defTeam, "DL").filter(isPlayerAvailable),
+    ...getTeamDepthOrder(defTeam, "LB").filter(isPlayerAvailable),
+    ...getTeamDepthOrder(defTeam, "CB").filter(isPlayerAvailable),
+    ...getTeamDepthOrder(defTeam, "S").filter(isPlayerAvailable)
+  ];
+  const nickelCB = getSubPackagePlayer(defTeam, "nickelCB");
+  const dimeDB = getSubPackagePlayer(defTeam, "dimeDB");
+  const rushEDGE = getSubPackagePlayer(defTeam, "rushEDGE");
+  const unique = players => [...new Map(players.filter(Boolean).map(player => [player.id, player])).values()];
+  const targets = unique([
+    ...getTeamDepthOrder(offTeam, "WR").filter(isPlayerAvailable),
+    ...getTeamDepthOrder(offTeam, "TE").filter(isPlayerAvailable),
+    ...getTeamDepthOrder(offTeam, "RB").filter(isPlayerAvailable),
+    slotWR,
+    receivingRB
+  ]);
+  const defenders = unique([...baseDefenders, nickelCB, dimeDB]);
   if (!qb) return;
 
   const passAtt = rand(2, 4);
@@ -641,7 +864,9 @@ function creditPossessionStats(offTeam, defTeam, isTD, isTurnover) {
   const completedTargets = [];
   for (let i = 0; i < passAtt; i++) {
     if (!targets.length) break;
-    const target = pick(targets);
+    const target = pickBySnapShare(targets, player =>
+      (player.id === (slotWR && slotWR.id) ? (offensivePackage.wr >= 3 ? 0.45 : 0.2) : 0) +
+      (player.id === (receivingRB && receivingRB.id) ? 0.3 : 0));
     const targetStats = ensureStats(target);
     targetStats.recTargets++;
     if (i < passCmp) {
@@ -655,7 +880,9 @@ function creditPossessionStats(offTeam, defTeam, isTD, isTurnover) {
 
   if (rbs.length) {
     const rushAtt = rand(1, 3);
-    const rb = Math.random() < 0.72 ? rbs[0] : (rbs[1] || rbs[0]);
+    const rb = isTD && goalLineRB && Math.random() < 0.55 ? goalLineRB :
+      pickBySnapShare(unique([...rbs, goalLineRB]), player => player.id === (goalLineRB && goalLineRB.id) ? 0.2 : 0);
+    if (!rb) return;
     const rbS = ensureStats(rb);
     rbS.rushAtt += rushAtt;
     rbS.rushYds += rand(rushAtt * 3, rushAtt * 5);
@@ -673,23 +900,55 @@ function creditPossessionStats(offTeam, defTeam, isTD, isTurnover) {
   if (isTurnover) {
     if (Math.random() < 0.75) {
       qS.ints++;
-      const db = pick(getStarters(defTeam, ["CB","S","LB"], 7));
+      const db = pickBySnapShare(unique([
+        ...getTeamDepthOrder(defTeam, "CB").filter(isPlayerAvailable),
+        ...getTeamDepthOrder(defTeam, "S").filter(isPlayerAvailable),
+        ...getTeamDepthOrder(defTeam, "LB").filter(isPlayerAvailable),
+        nickelCB,
+        dimeDB
+      ]), player => player.id === (nickelCB && nickelCB.id) || player.id === (dimeDB && dimeDB.id) ? 0.3 : 0);
       if (db) ensureStats(db).defInts++;
     } else if (rbs.length) {
-      const fumbler = Math.random() < 0.72 ? rbs[0] : (rbs[1] || rbs[0]);
+      const fumbler = pickBySnapShare(rbs);
       ensureStats(fumbler).fumLost++;
-      const defender = pick(getStarters(defTeam, ["DL","LB","CB","S"], 11));
+      const defender = pickBySnapShare(defenders);
       if (defender) ensureStats(defender).forcedFumbles++;
     }
   }
 
   for (let i = 0; i < rand(3, 5); i++) {
-    const d = pick(defenders);
+    const d = pickBySnapShare(defenders, player =>
+      player.id === (nickelCB && nickelCB.id) || player.id === (dimeDB && dimeDB.id) ? 0.25 : 0);
     if (d) ensureStats(d).tackles += 1;
   }
   if (Math.random() < 0.14) {
-    const rusher = pick(getStarters(defTeam, ["DL","LB"], 6));
+    const rusher = rushEDGE && Math.random() < 0.7 ? rushEDGE :
+      pickBySnapShare(unique([
+        ...getTeamDepthOrder(defTeam, "DL").filter(isPlayerAvailable),
+        ...getTeamDepthOrder(defTeam, "LB").filter(isPlayerAvailable),
+        rushEDGE
+      ]), player => player.id === (rushEDGE && rushEDGE.id) ? 0.5 : 0);
     if (rusher) { const s = ensureStats(rusher); s.sacks += 1; s.tackles += 1; }
+  }
+}
+
+function creditReturnStats(team, type) {
+  const key = type === "kickoff" ? "kickReturner" : "puntReturner";
+  const unique = players => [...new Map(players.filter(Boolean).map(player => [player.id, player])).values()];
+  const returner = getSubPackagePlayer(team, key) ||
+    pickBySnapShare(unique([
+      ...getTeamDepthPlayers(team, "WR", 2),
+      ...getTeamDepthPlayers(team, "RB", 2),
+      ...getTeamDepthPlayers(team, "CB", 1)
+    ]));
+  if (!returner) return;
+  const stats = ensureStats(returner);
+  if (type === "kickoff") {
+    stats.kickReturns = (stats.kickReturns || 0) + 1;
+    stats.kickReturnYds = (stats.kickReturnYds || 0) + rand(15, 30);
+  } else {
+    stats.puntReturns = (stats.puntReturns || 0) + 1;
+    stats.puntReturnYds = (stats.puntReturnYds || 0) + rand(3, 15);
   }
 }
 
@@ -749,7 +1008,11 @@ function simSingleGame(game, isUserGame) {
   const homeAdvantage = game.neutralSite ? 0 : 2;
 
   [home, away].forEach(tm => {
-    tm.roster.filter(p => p.squad === "ACTIVE" && isPlayerAvailable(p)).forEach(p => { ensureStats(p).games += 1; });
+    tm.roster.filter(player => player.squad === "ACTIVE" && isPlayerAvailable(player)).forEach(player => {
+      const stats = ensureStats(player);
+      stats.games += 1;
+      stats.snaps = (stats.snaps || 0) + Math.round(65 * player.snapShare);
+    });
   });
 
   for (let possession = 1; possession <= 24; possession++) {
@@ -787,14 +1050,17 @@ function simSingleGame(game, isUserGame) {
     if (roll > 74 && possessionYds >= 38) {
       creditPossessionStats(offTeam, defTeam, true, false);
       if (isHomeOff) hScore += 7; else aScore += 7;
+      creditReturnStats(defTeam, "kickoff");
       if (isUserGame) logs.push({ type:"SCORE", qtr, text:`Q${qtr}: ${offTeam.name} touchdown (${possessionYds} yds)!` });
     } else if (roll > 48 && possessionYds >= 24) {
       creditPossessionStats(offTeam, defTeam, false, false);
       if (isHomeOff) hScore += 3; else aScore += 3;
+      creditReturnStats(defTeam, "kickoff");
       if (isUserGame) logs.push({ type:"SCORE", qtr, text:`Q${qtr}: ${offTeam.name} kicks a field goal.` });
     } else {
       const turnover = roll < 12;
       creditPossessionStats(offTeam, defTeam, false, turnover);
+      if (!turnover) creditReturnStats(defTeam, "punt");
       if (turnover && isUserGame) logs.push({ type:"SCORE", qtr, text:`Q${qtr}: ${offTeam.name} turns the ball over.` });
     }
   }
@@ -866,6 +1132,39 @@ function getPlayoffSeeds(teams = G.teams, schedule = G.schedule) {
     }));
   });
   return seeds;
+}
+
+function evaluatePlayoffClinchStatus() {
+  if (!G || G.week < 12 || G.week > 18 || G.phase !== "REGULAR") return false;
+  const remaining = new Map(G.teams.map(team => [team.id, 0]));
+  G.schedule.forEach(week => week.forEach(game => {
+    if (game.played || game.countsForStandings === false) return;
+    remaining.set(game.homeId, (remaining.get(game.homeId) || 0) + 1);
+    remaining.set(game.awayId, (remaining.get(game.awayId) || 0) + 1);
+  }));
+  const maximumWins = new Map(G.teams.map(team => [
+    team.id, team.wins + (remaining.get(team.id) || 0)
+  ]));
+  G.teams.forEach(team => {
+    const conference = G.teams.filter(candidate =>
+      candidate.conf === team.conf && candidate.id !== team.id);
+    const division = conference.filter(candidate => candidate.div === team.div);
+    const guaranteedAheadOfTeam = conference.filter(candidate =>
+      candidate.wins > maximumWins.get(team.id)).length;
+    const cannotWinDivision = division.some(candidate =>
+      candidate.wins > maximumWins.get(team.id));
+    const clinchedOneSeed = conference.every(candidate =>
+      team.wins > maximumWins.get(candidate.id));
+    const clinchedDivision = division.every(candidate =>
+      team.wins > maximumWins.get(candidate.id));
+    const teamsThatCanTieOrPass = conference.filter(candidate =>
+      maximumWins.get(candidate.id) >= team.wins).length;
+    team.clinchStatus = clinchedOneSeed ? "z" :
+      clinchedDivision ? "y" :
+      teamsThatCanTieOrPass <= 6 ? "x" :
+      cannotWinDivision && guaranteedAheadOfTeam >= 7 ? "e" : null;
+  });
+  return true;
 }
 
 function makePlayoffGame(homeId, awayId, round, neutralSite = false) {
@@ -944,6 +1243,7 @@ function simWeek() {
   if (cap.space < 0) { alert(`Over salary cap by ${fmtM(Math.abs(cap.space))}. Clear cap space first.`); return; }
 
   if (G.phase === "REGULAR" && G.week <= 18) {
+    const completedWeek = G.week;
     G.teams.forEach(team => recordRegularWeekCash(team, G.year, G.week));
     if (G.week >= 6 && G.week <= 14) generateWeeklyScoutBuzz(G.week);
     G.lastWeekLogs = [];
@@ -952,6 +1252,8 @@ function simWeek() {
       simSingleGame(g, isUser);
       if (isUser) G.lastWeekLogs = g.logs;
     });
+    if (completedWeek >= 7 && completedWeek <= 9) simulateCpuDeadlineTrades(completedWeek);
+    if (completedWeek >= 12) evaluatePlayoffClinchStatus();
     G.week++;
     if (G.week > 18) {
       beginPostseason();
@@ -1781,6 +2083,7 @@ function beginContractDecisions() {
   G.pendingContractDecisions = userTeam.roster
     .filter(player => player.contract.yearsLeft === 1)
     .map(player => player.id);
+  G.teams.forEach(team => { team.clinchStatus = null; });
   G.phase = "CONTRACT_DECISIONS";
   G.offseasonStage = "RESIGNING";
   G.week = 23;
@@ -2135,6 +2438,7 @@ function getDraftTradeOffers(pick) {
 }
 
 function applyDraftTradeOffer(offer) {
+  if (!isTradeWindowOpen() || G.phase !== "OFFSEASON" || G.offseasonStage !== "DRAFT") return false;
   const targetPick = G.draftPicks.find(pick =>
     pick.overall === offer.targetPickOverall && pick.currentTeamId === G.userTeamId &&
     pick.playerId === null);
@@ -2161,7 +2465,7 @@ function applyDraftTradeOffer(offer) {
 }
 
 function acceptDraftTradeOffer(offerId) {
-  if (G.phase !== "OFFSEASON" || G.offseasonStage !== "DRAFT") return false;
+  if (!isTradeWindowOpen() || G.phase !== "OFFSEASON" || G.offseasonStage !== "DRAFT") return false;
   const offer = (G.draftTradeOffers || []).find(candidate => candidate.id === offerId);
   if (!offer || !applyDraftTradeOffer(offer)) return false;
   saveGame();
@@ -2213,6 +2517,7 @@ function getDraftTradeOffersForCpuPick(pick) {
 }
 
 function applyCpuDraftTradeOffer(offer, targetPick) {
+  if (!isTradeWindowOpen() || G.phase !== "OFFSEASON" || G.offseasonStage !== "DRAFT") return false;
   const tradingTeamId = targetPick.currentTeamId;
   targetPick.currentTeamId = offer.teamId;
   targetPick.teamId = offer.teamId;
@@ -2619,9 +2924,14 @@ function transferPlayerTradePick(from, to, pick) {
   if (current) { current.currentTeamId = to.id; current.teamId = to.id; }
 }
 
+function isTradeWindowOpen() {
+  return G.phase === "OFFSEASON" || G.phase === "CONTRACT_DECISIONS" ||
+    (G.phase === "REGULAR" && G.week >= 1 && G.week <= 9);
+}
+
 function tradePlayers(team, player, partner, incoming, postJune1 = false, outgoingPick = null, incomingPick = null) {
-  if (!["REGULAR", "OFFSEASON"].includes(G.phase)) {
-    return { accepted: false, reason: "Player trades are unavailable during this phase." };
+  if (!isTradeWindowOpen()) {
+    return { accepted: false, reason: "Trade Deadline Passed (Reopens in Offseason)." };
   }
   if (!team || !partner || team.id === partner.id || !player || !incoming ||
       !team.roster.includes(player) || !partner.roster.includes(incoming) ||
@@ -2705,6 +3015,8 @@ function tradePlayers(team, player, partner, incoming, postJune1 = false, outgoi
   partner.roster.splice(partner.roster.indexOf(incoming), 1, player);
   transferPlayerTradePick(team, partner, outgoingPick);
   transferPlayerTradePick(partner, team, incomingPick);
+  ensureTeamGameplayState(team);
+  ensureTeamGameplayState(partner);
   if (!Array.isArray(G.playerTradeHistory)) G.playerTradeHistory = [];
   G.playerTradeHistory.push({ year: getCurrentPlayerPaymentYear(), teamId: team.id,
     partnerId: partner.id, playerId: player.id, incomingPlayerId: incoming.id, postJune1,
@@ -2712,6 +3024,42 @@ function tradePlayers(team, player, partner, incoming, postJune1 = false, outgoi
     incomingPick: incomingPick ? getPlayerTradePickKey(incomingPick) : null });
   G.news.unshift(`${team.city} ${team.name} traded ${player.pos} ${player.name} to ${partner.city} ${partner.name} for ${incoming.pos} ${incoming.name}.`);
   return { accepted: true };
+}
+
+function simulateCpuDeadlineTrades(week = G.week) {
+  if (G.phase !== "REGULAR" || week < 7 || week > 9 || !isTradeWindowOpen()) return 0;
+  const cpuTeams = G.teams.filter(team => team.id !== G.userTeamId);
+  const winPct = team => team.wins / Math.max(1, team.wins + team.losses);
+  const sellers = cpuTeams.filter(team => winPct(team) <= 0.35)
+    .sort((a, b) => winPct(a) - winPct(b));
+  const buyers = cpuTeams.filter(team => winPct(team) >= 0.55)
+    .sort((a, b) => winPct(b) - winPct(a));
+  const usedBuyers = new Set();
+  let tradesMade = 0;
+  sellers.forEach(seller => {
+    const veterans = seller.roster.filter(player => player.squad === "ACTIVE" &&
+      player.age >= 27 && player.contract.yearsLeft <= 1 &&
+      !player.pendingContract && !player.pendingRelease)
+      .sort((a, b) => b.ovr - a.ovr);
+    for (const veteran of veterans) {
+      const buyer = buyers.find(candidate => !usedBuyers.has(candidate.id) &&
+        candidate.id !== seller.id && getTeamDepthOrder(candidate, veteran.pos).length > 1);
+      if (!buyer) continue;
+      const replacement = getTeamDepthOrder(buyer, veteran.pos).slice(1)
+        .sort((a, b) => a.ovr - b.ovr)[0];
+      const pick = (buyer.draftPicks || []).filter(candidate =>
+        isAvailablePlayerTradePick(buyer, candidate))
+        .sort((a, b) => getPlayerTradePickValue(b) - getPlayerTradePickValue(a))[0];
+      if (!replacement || !pick) continue;
+      const result = tradePlayers(buyer, replacement, seller, veteran, false, pick, null);
+      if (!result.accepted) continue;
+      usedBuyers.add(buyer.id);
+      tradesMade++;
+      G.news[0] = `${buyer.city} ${buyer.name} acquired expiring veteran ${veteran.pos} ${veteran.name} from ${seller.city} ${seller.name} for ${replacement.name} and a Round ${pick.round} pick.`;
+      break;
+    }
+  });
+  return tradesMade;
 }
 
 function getRestructureTerms(player, team, additionalVoidYears = 0) {
@@ -2979,8 +3327,10 @@ function startNextRegularSeason() {
   G.playoffs = null;
   G.teams.forEach(t => {
     t.wins = 0; t.losses = 0; t.pf = 0; t.pa = 0;
+    t.clinchStatus = null;
     t.gmRosterFatigue = 0;
     t.roster.forEach(p => { p.stats = {}; ensureStats(p); });
+    ensureTeamGameplayState(t);
   });
   G.schedule = generateSchedule(G.teams);
   G.scheduleRulesVersion = SCHEDULE_RULES_VERSION;
