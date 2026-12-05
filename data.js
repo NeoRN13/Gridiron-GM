@@ -163,6 +163,7 @@ let saveWriteQueue = Promise.resolve();
 const rand = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
 const pick = arr => arr[Math.floor(Math.random() * arr.length)];
 const round1 = n => Math.round(n * 10) / 10;
+const roundMoney = n => Math.round(n * 1000000) / 1000000;
 const fmtM = n => (n < 0 ? "-$" : "$") + Math.abs(n).toFixed(1) + "M";
 function createGmProfile(details = {}) {
   const background = Object.prototype.hasOwnProperty.call(GM_SKILL_TREE, details.background) ? details.background : "FormerPlayer";
@@ -1143,7 +1144,7 @@ function saveGame() {
 }
 
 function getTeamCapInfo(team) {
-  const effectiveCap = round1(G.leagueBaseCap + team.rolloverCap);
+  const effectiveCap = roundMoney(G.leagueBaseCap + team.rolloverCap);
   let activeCap = 0, psCap = 0, rightsCap = 0, offerSheetCap = 0;
   team.roster.forEach(p => {
     if (p.squad === "PS") psCap += 0.3;
@@ -1164,7 +1165,7 @@ function getTeamCapInfo(team) {
     activeCap: round1(activeCap), psCap: round1(psCap),
     rightsCap: round1(rightsCap), offerSheetCap: round1(offerSheetCap),
     deadCapCurrent: round1(team.deadCapCurrent), deadCapNext: round1(team.deadCapNext),
-    totalUsed, space: round1(effectiveCap - totalUsed)
+    totalUsed, space: roundMoney(effectiveCap - totalUsed)
   };
 }
 

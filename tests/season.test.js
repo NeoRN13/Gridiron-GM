@@ -204,6 +204,117 @@ test("restructures pay cash, conserve proration, and are limited to once per lea
   assert.equal(run("getRemainingProratedBonus(player.contract)"), 12.1);
 });
 
+test("weekly salary payments are idempotent and midseason restructures convert only unpaid salary", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  run(`globalThis.team = G.teams[G.userTeamId]; globalThis.player = team.roster[0];
+    player.squad = 'ACTIVE'; player.contract = {yearsLeft:3,baseSalary:10,proratedBonus:0};
+    team.roster = [player]; team.cash = 50;
+    for (let week=1; week<=9; week++) { G.week=week; recordRegularWeekCash(team,G.year,week); }
+    recordRegularWeekCash(team,G.year,9); G.week=10; restructureContract(player.id);
+    for (let week=10; week<=18; week++) { G.week=week; recordRegularWeekCash(team,G.year,week); }`);
+  assert.equal(run("team.playerCashPayments.filter(p => p.category === 'baseSalary').length"), 18);
+  assert.equal(run("team.playerCashPayments.filter(p => p.category === 'baseSalary').reduce((n,p) => n+p.amountDollars,0)"), 5600000);
+  assert.equal(run("team.playerCashPayments.find(p => p.category === 'restructureBonus').amountDollars"), 4400000);
+  assert.equal(run("team.cash"), 45.6);
+});
+
+test("cutting a guaranteed player does not pay already-paid salary twice", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  run(`globalThis.team = G.teams[G.userTeamId]; globalThis.player = team.roster[0];
+    player.squad = 'ACTIVE'; player.contract = {yearsLeft:1,baseSalary:10,proratedBonus:0,guaranteedBaseYears:1};
+    team.roster = [player]; team.cash = 50;
+    for (let week=1; week<=9; week++) { G.week=week; recordRegularWeekCash(team,G.year,week); }
+    G.week=10; cutPlayer(player.id);`);
+  assert.equal(run("team.playerCashPayments.find(p => p.category === 'guaranteedBase').amountDollars"), 5000000);
+  assert.equal(run("team.playerCashPayments.reduce((n,p) => n+p.amountDollars,0)"), 10000000);
+});
+
+test("cash floor assesses exact shortfalls once and distributes them separately from spending", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  run(`globalThis.team = G.teams[G.userTeamId]; team.roster = team.roster.slice(0, 3);
+    team.cash = 20;
+    team.cashFloorYears = [2026,2027,2028].map(year => ({
+      year,baseCapDollars:100000001,complete:true,paidWeeks:Array.from({length:18},(_,i)=>i+1)
+    }));
+    team.playerCashPayments = [{year:2026,playerId:team.roster[0].id,category:'baseSalary',amountDollars:260000000}];
+    globalThis.rollover = assessCashFloor(team,2028,2.500001);`);
+  assert.equal(run("rollover"), 0);
+  assert.equal(run("team.cash"), 12.499998);
+  assert.equal(run("team.cashFloorPenalties[0].deficitDollars"), 10000003);
+  assert.equal(run("team.cashFloorPenalties[0].distributions.reduce((n,p) => n+p.amountDollars,0)"), 10000003);
+  assert.equal(run("getCashFloorWindow(team,2028).spentDollars"), 260000000);
+  assert.equal(run("assessCashFloor(team,2028,0)"), 0);
+  assert.equal(run("team.cashFloorPenalties.length"), 1);
+  run("team.cashFloorYears[0].complete = false; team.cashFloorPenalties = []");
+  assert.equal(run("assessCashFloor(team,2028,3)"), 3);
+  assert.equal(run("team.cashFloorPenalties.length"), 0);
+});
+
+test("rollover preserves all unused space to the dollar", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  run(`globalThis.team=G.teams[G.userTeamId]; team.roster=[]; team.deadCapCurrent=0;
+    team.rolloverCap=0.123456; G.leagueBaseCap=100; beginContractDecisions();`);
+  assert.equal(run("getTeamCapInfo(team).space"), 100.123456);
+  assert.equal(run("G.pendingSeasonRollover.rolloverCaps[team.id]"), 100.123456);
+});
+
+test("season rollover assesses a complete three-year floor and exposes the tracker", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  run(`globalThis.team = G.teams[G.userTeamId]; G.year = 2028;
+    team.cashFloorYears = [2026,2027,2028].map(year => ({
+      year,baseCapDollars:100000000,complete:true,paidWeeks:Array.from({length:18},(_,i)=>i+1)
+    }));
+    team.playerCashPayments = [{year:2026,playerId:team.roster[0].id,category:'baseSalary',amountDollars:269000000}];
+    G.pendingSeasonRollover = {revGrowth:1,nextLeagueBaseCap:G.leagueBaseCap,
+      rolloverCaps:Object.fromEntries(G.teams.map(t => [t.id,5]))};
+    processSeasonRolloverAndCap();`);
+  assert.equal(run("team.cashFloorPenalties[0].deficitDollars"), 1000000);
+  assert.equal(run("team.rolloverCap"), 4);
+  assert.match(run("viewFinances()"), /3-Year Cash Floor/);
+  assert.match(run("viewRoster()"), /3-Year Cash Floor/);
+  run("processSeasonRolloverAndCap()");
+  assert.equal(run("team.cashFloorPenalties.length"), 1);
+});
+
+test("CPU free agency adds affordable salary when a complete cash window is behind pace", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  run(`G.year=2027; G.phase='OFFSEASON'; G.offseasonStage='FREE_AGENCY'; G.leagueBaseCap=500;
+    globalThis.team=G.teams[0]; team.roster.splice(team.roster.findIndex(p => p.squad==='ACTIVE' && p.pos==='WR'),1);
+    team.cashFloorYears=[2026,2027].map(year => ({year,baseCapDollars:100000000,
+      complete:true,paidWeeks:Array.from({length:18},(_,i)=>i+1)}));
+    team.playerCashPayments=[];
+    globalThis.player=genPlayer('WR',false,'starter');
+    player.previousTeamId=null; player.freeAgentRights=null;
+    G.freeAgents=[player]; globalThis.market=getPlayerMarketAav(player);
+    signAiFreeAgents();`);
+  assert.equal(run("team.roster.includes(player)"), true);
+  assert.ok(run("player.contract.baseSalary") > run("market"));
+  assert.ok(run("getTeamCapInfo(team).space") >= 0);
+});
+
+test("CPU can replace a weaker player to address its cash floor without exceeding cap", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  run(`G.year=2027; G.phase='OFFSEASON'; G.offseasonStage='FREE_AGENCY'; G.leagueBaseCap=500;
+    globalThis.team=G.teams[0], globalThis.old=team.roster[0];
+    old.squad='ACTIVE'; old.pos='WR'; old.ovr=60;
+    old.contract={yearsLeft:2,baseSalary:1,proratedBonus:0}; team.roster=[old]; team.cash=50;
+    team.cashFloorYears=[2026,2027].map(year => ({year,baseCapDollars:100000000,
+      complete:true,paidWeeks:Array.from({length:18},(_,i)=>i+1)}));
+    team.playerCashPayments=[];
+    globalThis.player=genPlayer('WR',false,'starter'); player.ovr=80; player.previousTeamId=null;
+    G.freeAgents=[player]; improveCpuCashFloor(team);`);
+  assert.equal(run("team.roster.includes(player)"), true);
+  assert.equal(run("G.freeAgents.includes(old) && old.compensatoryEligible === false"), true);
+  assert.ok(run("getTeamCapInfo(team).space") >= 0);
+});
+
 test("restructures update a pending rollover and project the restored base salary", async () => {
   const context = await createGame();
   const run = script => vm.runInContext(script, context);
@@ -571,6 +682,110 @@ test("post-June 1 designations split bonus, persist, and reset once at rollover"
   assert.equal(run("getPostJune1CutsRemaining(team)"), 2);
   run("team.postJune1CutsRemaining = 1; processSeasonRolloverAndCap()");
   assert.equal(run("getPostJune1CutsRemaining(team)"), 1);
+});
+
+test("player trades accelerate bonuses, share the designation limit, and validate both caps", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  run(`globalThis.team=G.teams[G.userTeamId]; globalThis.partner=G.teams[0];
+    globalThis.outgoing=team.roster[0], globalThis.incoming=partner.roster[0];
+    for (const p of [outgoing,incoming]) { p.squad='ACTIVE'; p.ovr=85; p.pot=85; p.age=25; }
+    outgoing.contract={yearsLeft:4,baseSalary:10,proratedBonus:1,bonusProrationSchedule:[1,1,1,1]};
+    incoming.contract={yearsLeft:3,baseSalary:10,proratedBonus:2,bonusProrationSchedule:[2,2,2],guaranteedAmount:12};
+    team.roster=[outgoing]; partner.roster=[incoming]; team.deadCapCurrent=team.deadCapNext=0;
+    partner.deadCapCurrent=partner.deadCapNext=0; G.leagueBaseCap=100;
+    globalThis.result=tradePlayers(team,outgoing,partner,incoming,true);`);
+  assert.equal(run("result.accepted"), true);
+  assert.equal(run("team.deadCapCurrent"), 1);
+  assert.equal(run("team.deadCapNext"), 3);
+  assert.equal(run("partner.deadCapCurrent"), 6);
+  assert.equal(run("team.postJune1CutsRemaining"), 1);
+  assert.equal(run("incoming.contract.proratedBonus"), 0);
+  assert.equal(run("incoming.contract.guaranteedAmount"), 6);
+  assert.equal(run("tradePlayers(team,outgoing,partner,incoming,true).accepted"), false);
+  run("team.postJune1CutsRemaining=0");
+  assert.equal(run("tradePlayers(team,incoming,partner,outgoing,true).accepted"), false);
+  run("G.leagueBaseCap=1; team.rolloverCap=partner.rolloverCap=0");
+  assert.equal(run("tradePlayers(team,incoming,partner,outgoing,false).accepted"), false);
+  assert.equal(run("G.playerTradeHistory.length"), 1);
+});
+
+test("standard player trades accelerate all bonuses and reject inadequate offers", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  run(`globalThis.team=G.teams[G.userTeamId], globalThis.partner=G.teams[0];
+    globalThis.outgoing=team.roster[0], globalThis.incoming=partner.roster[0];
+    for (const p of [outgoing,incoming]) { p.squad='ACTIVE'; p.ovr=85; p.pot=85; p.age=25; }
+    outgoing.ovr=45; outgoing.pot=45;
+    outgoing.contract={yearsLeft:3,baseSalary:5,proratedBonus:1};
+    incoming.contract={yearsLeft:3,baseSalary:5,proratedBonus:2};
+    team.roster=[outgoing]; partner.roster=[incoming]; team.deadCapCurrent=team.deadCapNext=0;
+    partner.deadCapCurrent=partner.deadCapNext=0; G.leagueBaseCap=100;`);
+  assert.equal(run("tradePlayers(team,outgoing,partner,incoming).accepted"), false);
+  assert.equal(run("team.roster[0] === outgoing"), true);
+  run("outgoing.ovr=85; outgoing.pot=85");
+  assert.equal(run("tradePlayers(team,outgoing,partner,incoming).accepted"), true);
+  assert.equal(run("team.deadCapCurrent"), 3);
+  assert.equal(run("team.deadCapNext"), 0);
+  assert.equal(run("partner.deadCapCurrent"), 6);
+  assert.equal(run("getPostJune1CutsRemaining(team)"), 2);
+  await run("saveGame()");
+  await run("loadSaveSlot(1)");
+  assert.equal(run("G.playerTradeHistory.length"), 1);
+});
+
+test("multi-asset player trades transfer picks and reject reserved or invalid picks", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  run(`globalThis.team=G.teams[G.userTeamId], globalThis.partner=G.teams[0];
+    globalThis.outgoing=team.roster[0], globalThis.incoming=partner.roster[0];
+    for (const p of [outgoing,incoming]) {
+      p.squad='ACTIVE'; p.ovr=85; p.pot=85; p.age=25;
+      p.contract={yearsLeft:2,baseSalary:5,proratedBonus:0};
+    }
+    team.roster=[outgoing]; partner.roster=[incoming]; G.leagueBaseCap=100;
+    globalThis.offered=team.draftPicks.find(p => p.round===1);
+    globalThis.requested={year:offered.year,round:3,pick:33,isCompensatory:true,
+      originalTeamId:partner.id,currentTeamId:partner.id,teamId:partner.id};
+    partner.draftPicks.push(requested);
+    G.draftPicks=[{...offered,playerId:null},{...requested,playerId:null}];
+    G.offerSheets=[{id:'reserved',status:'PENDING',signingTeamId:team.id,
+      compensation:[{year:offered.year,round:offered.round,originalTeamId:offered.originalTeamId}]}];`);
+  assert.equal(run("tradePlayers(team,outgoing,partner,incoming,false,offered,requested).accepted"), false);
+  run("G.offerSheets=[]");
+  assert.equal(run("tradePlayers(team,outgoing,partner,incoming,false,{...offered},requested).accepted"), false);
+  assert.equal(run("tradePlayers(team,outgoing,partner,incoming,false,offered,requested).accepted"), true);
+  assert.equal(run("partner.draftPicks.includes(offered) && team.draftPicks.includes(requested)"), true);
+  assert.equal(run("G.draftPicks.find(p => p.round===1).currentTeamId"), 0);
+  assert.equal(run("G.draftPicks.find(p => p.isCompensatory).currentTeamId"), run("team.id"));
+  await run("saveGame()");
+  await run("loadSaveSlot(1)");
+  assert.equal(run("G.playerTradeHistory[0].outgoingPick !== null"), true);
+});
+
+test("contract and trade screens retain fictional league identities", async () => {
+  const context = await createGame();
+  const data = JSON.parse(JSON.stringify(vm.runInContext(`({
+    teams:G.teams.map(team => ({city:team.city,name:team.name})),
+    players:G.teams.flatMap(team => team.roster.map(player => player.name)),
+    first:FIRST_NAMES,last:LAST_NAMES, roster:viewRoster(), finances:viewFinances()
+  })`, context)));
+  const prohibitedCities = new Set(["Arizona","Atlanta","Baltimore","Buffalo","Carolina","Chicago",
+    "Cincinnati","Cleveland","Dallas","Denver","Detroit","Green Bay","Houston","Indianapolis",
+    "Jacksonville","Kansas City","Las Vegas","Los Angeles","Miami","Minnesota","New England",
+    "New Orleans","New York","Philadelphia","Pittsburgh","San Francisco","Seattle","Tampa Bay",
+    "Tennessee","Washington"]);
+  const prohibitedNames = new Set(["Cardinals","Falcons","Ravens","Bills","Panthers","Bears",
+    "Bengals","Browns","Cowboys","Broncos","Lions","Packers","Texans","Colts","Jaguars",
+    "Chiefs","Raiders","Chargers","Rams","Dolphins","Vikings","Patriots","Saints","Giants",
+    "Jets","Eagles","Steelers","49ers","Seahawks","Buccaneers","Titans","Commanders"]);
+  assert.ok(data.teams.every(team => !prohibitedCities.has(team.city) && !prohibitedNames.has(team.name)));
+  assert.ok(data.players.every(name => {
+    const [first, last] = name.split(" ");
+    return data.first.includes(first) && data.last.includes(last);
+  }));
+  assert.match(data.roster, /3-Year Cash Floor/);
+  assert.match(data.finances, /3-Year Cash Floor/);
 });
 
 test("progression caps ratings, delays elite decline, and prevents age cliffs", async () => {
