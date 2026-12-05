@@ -190,8 +190,47 @@ function createDefaultDepthChart(roster) {
 function createDefaultSubPackages() {
   return Object.fromEntries(SUB_PACKAGE_KEYS.map(key => [key, null]));
 }
+function ensurePlayerMedicalState(player) {
+  if (!Number.isFinite(player.durability)) player.durability = 75;
+  player.durability = Math.max(40, Math.min(99, player.durability));
+  if (!Number.isFinite(player.toughness)) player.toughness = 70;
+  if (!Number.isFinite(player.campWear)) player.campWear = 0;
+  player.campWear = Math.max(0, Math.min(100, player.campWear));
+  ["gamesMissedThisSeason", "gamesMissedLastSeason", "careerGamesMissed", "irWeeksElapsed"].forEach(key => {
+    if (!Number.isFinite(player[key]) || player[key] < 0) player[key] = 0;
+  });
+  if (Number.isFinite(player.injuryGamesMissed))
+    player.gamesMissedThisSeason = Math.max(player.gamesMissedThisSeason, player.injuryGamesMissed);
+  player.onIR = player.onIR === true || player.squad === "IR";
+  if (player.onIR) player.squad = "IR";
+  const injury = player.injury;
+  if (!injury || !injury.type) {
+    player.injury = null;
+  } else {
+    if (!["lower_soft", "lower_impact", "upper", "concussion"].includes(injury.bodyArea))
+      injury.bodyArea = /ACL|Achilles|Patellar/i.test(injury.type) ? "lower_impact" : "upper";
+    if (!["minor", "moderate", "severe", "season_ending"].includes(injury.severity))
+      injury.severity = injury.weeksRemaining >= 6 ? "severe" : injury.weeksRemaining >= 3 ? "moderate" : "minor";
+    injury.weeksRemaining = Math.max(0, Number.isFinite(injury.weeksRemaining) ? injury.weeksRemaining : 0);
+    injury.playingThrough = injury.playingThrough === true;
+    injury.isLowerBodyMajor = injury.isLowerBodyMajor === true ||
+      /ACL|Achilles|Patellar/i.test(injury.type);
+  }
+  return player;
+}
+
 function ensureTeamGameplayState(team) {
   if (!team || !Array.isArray(team.roster)) return;
+  team.roster.forEach(ensurePlayerMedicalState);
+  if (!Number.isInteger(team.irActivationsUsed) || team.irActivationsUsed < 0)
+    team.irActivationsUsed = 0;
+  team.irActivationsUsed = Math.min(8, team.irActivationsUsed);
+  if (!team.medicalFacilities || typeof team.medicalFacilities !== "object")
+    team.medicalFacilities = { rehab: 70, conditioning: 70 };
+  ["rehab", "conditioning"].forEach(key => {
+    if (!Number.isFinite(team.medicalFacilities[key])) team.medicalFacilities[key] = 70;
+    team.medicalFacilities[key] = Math.max(40, Math.min(99, team.medicalFacilities[key]));
+  });
   if (!["x", "y", "z", "e"].includes(team.clinchStatus)) team.clinchStatus = null;
   if (!["auto", "always", "off"].includes(team.lateSeasonYouthRotation)) {
     team.lateSeasonYouthRotation = "auto";
@@ -199,7 +238,7 @@ function ensureTeamGameplayState(team) {
   if (!team.depthChart || typeof team.depthChart !== "object" || Array.isArray(team.depthChart)) {
     team.depthChart = createDefaultDepthChart(team.roster);
   }
-  const activeById = new Map(team.roster.filter(player => player.squad === "ACTIVE")
+  const activeById = new Map(team.roster.filter(player => player.squad === "ACTIVE" || player.onIR)
     .map(player => [player.id, player]));
   const assigned = new Set();
   DEPTH_CHART_POSITIONS.forEach(position => {
@@ -485,6 +524,11 @@ function genPlayer(pos, isRookie = false, tier = "depth") {
     pos, age, ovr: baseOvr, pot, accruedSeasons: isRookie ? 0 : Math.max(0, age - 22),
     motivationArchetype: generateMotivationArchetype(),
     discipline: rand(45, 95),
+    durability: rand(40, 99),
+    toughness: rand(40, 99),
+    campWear: 0,
+    gamesMissedThisSeason: 0, gamesMissedLastSeason: 0, careerGamesMissed: 0,
+    onIR: false, irWeeksElapsed: 0,
     technique: rand(45, 95),
     awareness: rand(45, 95),
     archetype: pick(archetype.archetypes),
@@ -492,10 +536,10 @@ function genPlayer(pos, isRookie = false, tier = "depth") {
     skillPoints: 0,
     snapShare: 0,
     archetypeBuckets: createArchetypeBuckets(pos),
-    traits: generateContractTraits(),
+    traits: [...generateContractTraits(), ...(Math.random() < 0.05 ? ["Ironbody"] : [])],
     hiddenTraits: HIDDEN_TRAITS.filter(trait =>
       !["ChipOnShoulder","OffFieldBaggage","WorkoutWarrior"].includes(trait) && Math.random() < 0.1),
-    injury: { type: null, weeksRemaining: 0, severity: "Healthy", playingThrough: false },
+    injury: null,
     preferences: { winning: rand(0, 100), role: rand(0, 100), market: rand(0, 100), loyalty: rand(0, 100), basePay: rand(0, 100) },
     squad: "ACTIVE",
     contract: { yearsLeft: yrs, baseSalary: baseSal, proratedBonus: bonusPerYr, originalYears: yrs },
@@ -969,7 +1013,18 @@ function generateSchedule(teams) {
     round.splice(round.indexOf(matchup), 1);
     weeks[17].push(matchup);
   });
+  ensureScheduleGameDays(weeks);
   return weeks;
+}
+
+function ensureScheduleGameDays(schedule) {
+  if (!Array.isArray(schedule)) return;
+  schedule.forEach((week, index) => {
+    if (!Array.isArray(week)) return;
+    week.forEach((game, gameIndex) => {
+      if (!Number.isInteger(game.day)) game.day = index > 0 && gameIndex === 0 ? 4 : 7;
+    });
+  });
 }
 
 function initNewLeague(userTeamIdx = 31) {
@@ -1042,6 +1097,7 @@ function initNewLeague(userTeamIdx = 31) {
     news: ["2026 Season Ready! Manage your 53-man active roster, 16-man practice squad, cap rollover, and stadium revenue."]
   };
   G.scoutingReports = createScoutingReports(G.teams, G.draftClass);
+  G.teams.forEach(team => { ensureTeamGameplayState(team); applyTrainingCampWear(team, G.year); });
   G.staffCandidates = [];
   G.staffCandidateNextId = 1;
   G.teams.forEach(team => generateOwnerMandate(team, G.year));

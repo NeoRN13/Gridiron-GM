@@ -128,6 +128,243 @@ test("auto-restructure clauses require loyal elite players on long-term extensio
   assert.equal(run("player.pendingContract.autoRestructureClause"), true);
 });
 
+test("camp wear and injury hydration preserve games and v2 medical history", async () => {
+  const context = await createGame();
+  const result = vm.runInContext(`(() => {
+    const team = G.teams[G.userTeamId], player = team.roster[0];
+    player.injury = { type: null, weeksRemaining: 0 };
+    delete player.durability; delete player.campWear;
+    player.injuryGamesMissed = 7; delete player.gamesMissedThisSeason;
+    ensurePlayerMedicalState(player);
+    const hydrated = { durability:player.durability, injury:player.injury, missed:player.gamesMissedThisSeason };
+    const allMissedBefore = team.roster.reduce((n, p) => n + p.gamesMissedThisSeason, 0);
+    applyTrainingCampWear(team, G.year + 1);
+    const allMissedAfter = team.roster.reduce((n, p) => n + p.gamesMissedThisSeason, 0);
+    return JSON.stringify({ hydrated, allMissedBefore, allMissedAfter,
+      wear:team.roster.map(p => p.campWear), injured:team.roster.filter(p => p.injury).length });
+  })()`, context);
+  const data = JSON.parse(result);
+  assert.deepEqual(data.hydrated, { durability:75, injury:null, missed:7 });
+  assert.equal(data.allMissedAfter, data.allMissedBefore);
+  assert.equal(data.injured, 0);
+  assert.ok(data.wear.every(wear => wear >= 0 && wear <= 100));
+});
+
+test("scheme exposure, injury tiers, and Physio scale as specified", async () => {
+  const context = await createGame();
+  const data = JSON.parse(vm.runInContext(`(() => {
+    const team = G.teams[0], opponent = G.teams[1];
+    const rb = team.roster.find(p => p.pos === 'RB'), wr = team.roster.find(p => p.pos === 'WR');
+    [rb, wr].forEach(p => { p.snapShare = 1; p.durability = 75; p.traits = []; p.hiddenTraits = []; });
+    team.staff.headPhysio.rating = 40;
+    team.staff.oc.preferredScheme = 'Ground and Pound';
+    const runRb = getInjuryExposure(team, rb, opponent, 'lower_impact');
+    const runWr = getInjuryExposure(team, wr, opponent, 'lower_soft');
+    team.staff.oc.preferredScheme = 'Air Raid';
+    const passRb = getInjuryExposure(team, rb, opponent, 'lower_impact');
+    const passWr = getInjuryExposure(team, wr, opponent, 'lower_soft');
+    const lowPhysio = getInjuryExposure(team, wr, opponent, 'lower_soft');
+    team.staff.headPhysio.rating = 99;
+    const highPhysio = getInjuryExposure(team, wr, opponent, 'lower_soft');
+    const base = getInjuryExposure(team, rb, opponent, 'upper');
+    rb.traits=['Ironbody']; const iron = getInjuryExposure(team, rb, opponent, 'upper');
+    rb.traits=['Injury Prone']; const prone = getInjuryExposure(team, rb, opponent, 'upper');
+    const tiers = [0.1, 0.6, 0.8, 0.95].map(roll => createGameInjury(wr, 'lower_impact', () => roll));
+    const distribution = Array.from({length:100}, (_, i) =>
+      createGameInjury(wr, 'lower_impact', () => i / 100).severity)
+      .reduce((counts, severity) => { counts[severity]=(counts[severity] || 0)+1; return counts; }, {});
+    return JSON.stringify({runRb, passRb, runWr, passWr, lowPhysio, highPhysio, tiers, distribution, base, iron, prone});
+  })()`, context));
+  assert.ok(data.runRb > data.passRb);
+  assert.ok(data.passWr > data.runWr);
+  assert.ok(Math.abs(data.highPhysio / data.lowPhysio - 0.8) < 1e-10);
+  assert.ok(Math.abs(data.iron / data.base - 0.7) < 1e-10);
+  assert.ok(Math.abs(data.prone / data.base - 1.35) < 1e-10);
+  assert.deepEqual(data.distribution, {minor:48, moderate:28, severe:15, season_ending:9});
+  assert.deepEqual(data.tiers.map(injury => injury.severity), ["minor", "moderate", "severe", "season_ending"]);
+  [[1,2], [3,5], [6,10], [16,36]].forEach(([min,max], index) =>
+    assert.ok(data.tiers[index].weeksRemaining >= min && data.tiers[index].weeksRemaining <= max));
+});
+
+test("play-through uses critical games and physical attributes only", async () => {
+  const context = await createGame();
+  const data = JSON.parse(vm.runInContext(`(() => {
+    const team = G.teams[G.userTeamId], player = team.roster[0];
+    Object.assign(player, { speed:90, acceleration:91, agility:92, strength:93,
+      awareness:94, routeRunning:95, accuracy:96, toughness:99, preferences:{loyalty:99},
+      injury:{type:'Strain',bodyArea:'lower_soft',severity:'minor',weeksRemaining:1,playingThrough:false} });
+    G.phase = 'REGULAR'; G.week = 10;
+    const ordinary = choosePlayingThrough(team, player, () => 0);
+    G.week = 16; team.clinchStatus = 'e';
+    const eliminated = choosePlayingThrough(team, player, () => 0);
+    team.clinchStatus = 'z'; const topSeed = choosePlayingThrough(team, player, () => 0);
+    team.clinchStatus = null; const contender = choosePlayingThrough(team, player, () => 0);
+    G.phase = 'POSTSEASON'; const playoff = choosePlayingThrough(team, player, () => 0.99);
+    player.injury.playingThrough = true; player.injury.gamePenalty = 3;
+    const lowerSpeed=getGameAttribute(player,'speed'), lowerStrength=getGameAttribute(player,'strength');
+    player.injury.bodyArea='upper';
+    team.gameShortRest=true;
+    return JSON.stringify({ordinary, eliminated, topSeed, contender, playoff, lowerSpeed, lowerStrength,
+      speed:getGameAttribute(player,'speed'), strength:getGameAttribute(player,'strength'),
+      awareness:getGameAttribute(player,'awareness'), route:getGameAttribute(player,'routeRunning'),
+      accuracy:getGameAttribute(player,'accuracy'), stored:player.speed, energy:getGameAttribute(player,'energy',team)});
+  })()`, context));
+  assert.deepEqual(data, {ordinary:false, eliminated:false, topSeed:false, contender:true, playoff:true,
+    lowerSpeed:87, lowerStrength:93, speed:90, strength:90, awareness:94, route:95, accuracy:96,
+    stored:90, energy:98});
+});
+
+test("IR enforces return limits, active spots, and preserves depth assignments and cap", async () => {
+  const context = await createGame();
+  const data = JSON.parse(vm.runInContext(`(() => {
+    const team = G.teams[G.userTeamId], player = team.roster.find(p => p.pos === 'QB');
+    const cap = getTeamCapInfo(team).totalUsed, id = player.id;
+    player.injury = {type:'Knee',bodyArea:'lower_impact',severity:'severe',weeksRemaining:6,playingThrough:false};
+    const placed = placePlayerOnIR(team, player);
+    ensureTeamGameplayState(team);
+    const kept = team.depthChart.QB.includes(id), capOnIR = getTeamCapInfo(team).totalUsed;
+    player.injury.weeksRemaining = 0; player.irWeeksElapsed = 3;
+    const early = activatePlayerFromIR(team, player);
+    player.irWeeksElapsed = 4; team.irActivationsUsed = 8;
+    const exhausted = activatePlayerFromIR(team, player);
+    team.irActivationsUsed = 7;
+    const returned = activatePlayerFromIR(team, player);
+    return JSON.stringify({placed,kept,cap,capOnIR,early,exhausted,returned,used:team.irActivationsUsed,squad:player.squad});
+  })()`, context));
+  assert.deepEqual(data, {placed:true, kept:true, cap:data.cap, capOnIR:data.cap, early:false,
+    exhausted:false, returned:true, used:8, squad:"ACTIVE"});
+});
+
+test("unavailable starters and specialists record no game stats and get healthy replacements", async () => {
+  const context = await createGame();
+  const data = JSON.parse(vm.runInContext(`(() => {
+    const team = G.teams[G.userTeamId], opponent = G.teams[0];
+    const starter = getTeamDepthOrder(team, 'WR')[0];
+    setSubPackageSpecialist(team.id, 'slotWR', starter.id);
+    starter.injury = {type:'Strain',bodyArea:'lower_soft',severity:'severe',weeksRemaining:5,playingThrough:false};
+    const originalGames = ensureStats(starter).games, originalSnaps = starter.stats.snaps || 0;
+    const previous = Math.random; Math.random = () => 0.99;
+    try { simSingleGame({homeId:team.id,awayId:opponent.id,played:false}, false); }
+    finally { Math.random = previous; }
+    return JSON.stringify({games:starter.stats.games-originalGames, snaps:(starter.stats.snaps || 0)-originalSnaps,
+      share:starter.snapShare, replacement:getSubPackagePlayer(team,'slotWR').id !== starter.id,
+      preserved:team.subPackages.slotWR === starter.id});
+  })()`, context));
+  assert.deepEqual(data, {games:0, snaps:0, share:0, replacement:true, preserved:true});
+});
+
+test("medical weeks progress through byes and rehab helps without changing untouched attributes", async () => {
+  const context = await createGame();
+  const data = JSON.parse(vm.runInContext(`(() => {
+    const low = G.teams[0], high = G.teams[1], a = low.roster[0], b = high.roster[0];
+    low.staff.headPhysio.rating = 40; low.medicalFacilities.rehab = 40;
+    high.staff.headPhysio.rating = 99; high.medicalFacilities.rehab = 99;
+    [a,b].forEach(p => { p.injury={type:'Strain',bodyArea:'lower_soft',severity:'moderate',weeksRemaining:5};
+      p.campWear=40; p.onIR=true; p.squad='IR'; p.irWeeksElapsed=0; });
+    G.phase='REGULAR'; G.week=1;
+    const original = Math.random; Math.random=()=>0.2;
+    try { advanceMedicalWeek(low); advanceMedicalWeek(high); } finally { Math.random=original; }
+    return JSON.stringify({low:a.injury.weeksRemaining,high:b.injury.weeksRemaining,
+      ir:a.irWeeksElapsed,wear:a.campWear});
+  })()`, context));
+  assert.deepEqual(data, {low:4, high:3, ir:1, wear:30});
+});
+
+test("medical history feeds progression, prone badge and major-injury protection", async () => {
+  const context = await createGame();
+  const data = JSON.parse(vm.runInContext(`(() => {
+    const low = G.teams[0], high = G.teams[1], a = low.roster[0], b = high.roster[0];
+    low.staff.headPhysio.rating=40; low.medicalFacilities.rehab=40;
+    high.staff.headPhysio.rating=99; high.medicalFacilities.rehab=99;
+    [a,b].forEach((p, index) => {
+      p.age=28; p.traits=[]; p.pot=99;
+      p.injury={id:'major'+index,type:'Major knee injury',bodyArea:'lower_impact',severity:'severe',
+        weeksRemaining:1,playingThrough:false,isLowerBodyMajor:true};
+    });
+    const original=Math.random; Math.random=()=>0.99;
+    try { advanceMedicalWeek(low); advanceMedicalWeek(high); } finally { Math.random=original; }
+    const lowLoss=runPlayerProgression(a,low,G.year,new Set(),()=>0.18).tags.includes('Major Injury Recovery');
+    const highLoss=runPlayerProgression(b,high,G.year,new Set(),()=>0.18).tags.includes('Major Injury Recovery');
+    const p=G.teams[2].roster[0]; p.age=28; p.traits=[];
+    p.gamesMissedThisSeason=6; p.injuryGamesMissed=0;
+    runPlayerProgression(p,G.teams[2],G.year,new Set(),()=>0.99);
+    p.gamesMissedThisSeason=6;
+    runPlayerProgression(p,G.teams[2],G.year+1,new Set(),()=>0.99);
+    return JSON.stringify({lowLoss,highLoss,prone:p.traits.includes('Injury Prone'),
+      last:p.gamesMissedLastSeason,now:p.gamesMissedThisSeason,pending:!!a.pendingMajorInjuries});
+  })()`, context));
+  assert.deepEqual(data, {lowLoss:true, highLoss:false, prone:true, last:6, now:0, pending:false});
+});
+
+test("short rest honors byes and injury UI exposes IR controls and warnings", async () => {
+  const context = await createGame();
+  const data = JSON.parse(vm.runInContext(`(() => {
+    const team=G.teams[G.userTeamId], player=getTeamDepthOrder(team,'QB')[0];
+    const opponent=G.teams[0];
+    G.phase='REGULAR'; G.week=2;
+    G.schedule[0]=[{homeId:team.id,awayId:opponent.id,day:7}];
+    const game={homeId:team.id,awayId:opponent.id,day:4};
+    const short=isShortRest(team,game);
+    G.schedule[0]=[]; const bye=isShortRest(team,game);
+    player.injury={type:'Knee',bodyArea:'lower_impact',severity:'severe',weeksRemaining:6,playingThrough:false};
+    const alert=injuredStarterAlert(team), report=viewInjuryReport(team);
+    placePlayerOnIR(team,player);
+    const irReport=viewInjuryReport(team);
+    return JSON.stringify({short,bye,alert:alert.includes(player.name),body:report.includes('lower_impact'),
+      place:report.includes('Place on IR'),activate:irReport.includes('Activate from IR'),
+      returns:irReport.includes('8 / 8')});
+  })()`, context));
+  assert.deepEqual(data, {short:true, bye:false, alert:true, body:true, place:true, activate:true, returns:true});
+});
+
+test("CPU injury replacements use unique fictional identities and keep roster limits", async () => {
+  const context = await createGame();
+  const data = JSON.parse(vm.runInContext(`(() => {
+    const team=G.teams[0];
+    const names=new Set([...G.teams.flatMap(t=>t.roster),...G.draftClass].map(p=>p.name));
+    G.freeAgents=[];
+    team.roster.filter(p=>p.pos==='QB').forEach(p => {
+      p.injury={type:'Knee',bodyArea:'lower_impact',severity:'severe',weeksRemaining:6,playingThrough:false};
+    });
+    const before=new Set(team.roster.map(p=>p.id));
+    manageCpuMedicalRoster(team);
+    const added=team.roster.filter(p=>!before.has(p.id));
+    return JSON.stringify({count:added.length,unique:added.every(p=>!names.has(p.name)),
+      fictional:added.every(p=>FIRST_NAMES.includes(p.name.split(' ')[0]) && LAST_NAMES.includes(p.name.split(' ')[1])),
+      active:team.roster.filter(p=>p.squad==='ACTIVE').length, ir:team.roster.filter(p=>p.onIR).length});
+  })()`, context));
+  assert.ok(data.count >= 1);
+  assert.equal(data.unique, true);
+  assert.equal(data.fictional, true);
+  assert.ok(data.active <= 53);
+  assert.equal(data.ir, 3);
+});
+
+test("IR recovery carries across the offseason and returns reset for the new year", async () => {
+  const context = await createGame();
+  const data = JSON.parse(vm.runInContext(`(() => {
+    const team=G.teams[G.userTeamId], player=team.roster[0], oldYear=G.year;
+    player.injury={id:'long-injury',type:'Major knee injury',bodyArea:'lower_impact',severity:'season_ending',
+      weeksRemaining:30,playingThrough:false,isLowerBodyMajor:true,seasonEndingYear:oldYear};
+    placePlayerOnIR(team,player); team.irActivationsUsed=8;
+    G.phase='OFFSEASON'; G.offseasonStage='FINAL_ROSTER';
+    const started=startNextRegularSeason();
+    const before={started,year:G.year,weeks:player.injury.weeksRemaining,ir:player.onIR,
+      elapsed:player.irWeeksElapsed,returns:team.irActivationsUsed,
+      tooEarly:activatePlayerFromIR(team,player)};
+    for (let i=0;i<6;i++) advanceMedicalWeek(team);
+    before.activated=activatePlayerFromIR(team,player);
+    return JSON.stringify(before);
+  })()`, context));
+  assert.equal(data.started, true);
+  assert.equal(data.weeks, 6);
+  assert.equal(data.ir, true);
+  assert.equal(data.elapsed, 24);
+  assert.equal(data.returns, 0);
+  assert.equal(data.tooEarly, false);
+  assert.equal(data.activated, true);
+});
+
 test("a drafted player can earn loyalty on a second contract without overwriting mercenary status", async () => {
   const context = await createGame();
   const run = script => vm.runInContext(script, context);
@@ -1535,9 +1772,7 @@ test("initializes the v2 scheme, owner, staff, player, and team-specific scoutin
     assert.ok(Object.values(player.archetypeBuckets).every(tier => tier === 0));
     assert.ok(player.hiddenTraits.every(trait =>
       ["ChipOnShoulder","OffFieldBaggage","WorkoutWarrior","HighMotor","InjuryProne"].includes(trait)));
-    assert.deepEqual(player.injury, {
-      type: null, weeksRemaining: 0, severity: "Healthy", playingThrough: false
-    });
+    assert.equal(player.injury, null);
   });
   assert.deepEqual(Object.keys(data.scoutingReport).sort(),
     ["combineUnlocked","interviewed","medicalUnlocked","ovrRange","potRange","qualitativeNotes","scoutProgress"].sort());
