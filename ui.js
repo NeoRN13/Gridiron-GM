@@ -522,7 +522,7 @@ function viewRoster() {
 
   list.sort((a,b) => {
     if (rosterSort === "ovr") return b.ovr - a.ovr;
-    if (rosterSort === "cap") return (b.contract.baseSalary + b.contract.proratedBonus) - (a.contract.baseSalary + a.contract.proratedBonus);
+    if (rosterSort === "cap") return getPlayerContractCapHit(b) - getPlayerContractCapHit(a);
     if (rosterSort === "pen") return b.stats.penalties - a.stats.penalties;
     return a.age - b.age;
   });
@@ -543,7 +543,7 @@ function viewRoster() {
         </select>
       </div>
       ${list.map(p => {
-        const capHit = round1(p.contract.baseSalary + p.contract.proratedBonus);
+        const capHit = round1(getPlayerContractCapHit(p));
         return `
           <div class="row" id="row_${p.id}" onclick="openPlayerModal('${p.id}')" style="cursor:pointer">
             <div>
@@ -646,7 +646,7 @@ function openOfferSheetModal(sheetId) {
     ? sheet.compensation.map(pick => `${pick.year} round ${pick.round}`).join(", ")
     : "No draft-pick compensation";
   openModal(`<h3>Offer Sheet: ${escapeGmText(player.name)}</h3>
-    <p>${escapeGmText(signingTeam.city)} offers ${sheet.offer.years} years at ${fmtM(sheet.offer.baseSalary)} base per year, with ${fmtM(sheet.offer.signingBonus)} signing bonus.</p>
+    <p>${escapeGmText(signingTeam.city)} offers ${sheet.offer.years} years at ${fmtM(sheet.offer.baseSalary)} base per year, ${fmtM(sheet.offer.rosterBonus || 0)} roster bonus and ${fmtM(sheet.offer.workoutBonus || 0)} workout bonus per year, with ${fmtM(sheet.offer.signingBonus)} signing bonus.</p>
     <p>Declining transfers: ${escapeGmText(compensation)}.</p>
     <button class="success" onclick="resolveUserOfferSheet('${sheet.id}', true)">Match Offer</button>
     <button class="danger" onclick="resolveUserOfferSheet('${sheet.id}', false)">Decline &amp; Collect Compensation</button>
@@ -680,7 +680,7 @@ function viewContractDecisions() {
       const preferenceNames = { winning: "Winning", role: "Playing time", market: "Market size", loyalty: "Loyalty", basePay: "Contract structure" };
       const currentCapHit = player.squad === "PS"
         ? 0.3
-        : player.contract.baseSalary + player.contract.proratedBonus;
+        : getPlayerContractCapHit(player);
       const ask = player.squad === "PS" ? null : getPlayerAskingTerms(player);
       const classification = getFreeAgentClassification(player);
       const tenders = classification === "ERFA" ? [["ERFA", "Exclusive rights"]] :
@@ -758,6 +758,8 @@ function updateNegotiationPreview(playerId) {
     years: Number(document.getElementById("negYears").value),
     baseSalary: Number(document.getElementById("negBaseSalary").value),
     signingBonus: Number(document.getElementById("negSigningBonus").value),
+    rosterBonus: Number(document.getElementById("negRosterBonus").value || 0),
+    workoutBonus: Number(document.getElementById("negWorkoutBonus").value || 0),
     voidYears: Number(document.getElementById("negVoidYears").value || 0)
   }, player);
   document.getElementById("negCapBefore").textContent = fmtM(preview.capBefore);
@@ -793,6 +795,8 @@ function updateNegotiationPreview(playerId) {
     years: Number(document.getElementById("negYears").value),
     baseSalary: Number(document.getElementById("negBaseSalary").value),
     signingBonus: Number(document.getElementById("negSigningBonus").value),
+    rosterBonus: Number(document.getElementById("negRosterBonus").value || 0),
+    workoutBonus: Number(document.getElementById("negWorkoutBonus").value || 0),
     playingTimeBonus: Number(document.getElementById("negPlayingBonus").value),
     milestoneBonus: Number(document.getElementById("negMilestoneBonus").value),
     voidYears: Number(document.getElementById("negVoidYears").value || 0),
@@ -906,6 +910,8 @@ function openFreeAgentNegotiationModal(playerId, isExpiringPlayer = false) {
       <label>Years<input id="negYears" type="number" min="1" max="5" step="1" value="${ask.years}" oninput="updateNegotiationPreview('${player.id}')"></label>
       <label>Base salary / year (M)<input id="negBaseSalary" type="number" min="0.1" step="0.1" value="${ask.baseSalary.toFixed(1)}" oninput="updateNegotiationPreview('${player.id}')"></label>
       <label>Signing bonus (M)<input id="negSigningBonus" type="number" min="0" step="0.1" value="${ask.signingBonus.toFixed(1)}" oninput="updateNegotiationPreview('${player.id}')"></label>
+      <label>Roster bonus / year (M)<input id="negRosterBonus" type="number" min="0" step="0.1" value="0" oninput="updateNegotiationPreview('${player.id}')"></label>
+      <label>Workout bonus / year (M)<input id="negWorkoutBonus" type="number" min="0" step="0.1" value="0" oninput="updateNegotiationPreview('${player.id}')"></label>
       <label>Void years<input id="negVoidYears" type="number" min="0" max="4" step="1" value="0" oninput="updateNegotiationPreview('${player.id}')"></label>
       <label>Playing-time incentive / year (M)<input id="negPlayingBonus" type="number" min="0" step="0.1" value="${ask.playingTimeBonus.toFixed(1)}" oninput="updateNegotiationPreview('${player.id}')"></label>
       <label>Milestone incentive / year (M)<input id="negMilestoneBonus" type="number" min="0" step="0.1" value="${ask.milestoneBonus.toFixed(1)}" oninput="updateNegotiationPreview('${player.id}')"></label>
@@ -935,6 +941,8 @@ function submitFreeAgentOffer(playerId) {
     years: Number(document.getElementById("negYears").value),
     baseSalary: Number(document.getElementById("negBaseSalary").value),
     signingBonus: Number(document.getElementById("negSigningBonus").value),
+    rosterBonus: Number(document.getElementById("negRosterBonus").value || 0),
+    workoutBonus: Number(document.getElementById("negWorkoutBonus").value || 0),
     playingTimeBonus: Number(document.getElementById("negPlayingBonus").value),
     milestoneBonus: Number(document.getElementById("negMilestoneBonus").value),
     voidYears: Number(document.getElementById("negVoidYears").value || 0),
@@ -958,9 +966,11 @@ function viewCashFloorTracker(team) {
   const capForProjection = G.pendingSeasonRollover
     ? G.pendingSeasonRollover.nextLeagueBaseCap : G.leagueBaseCap;
   const knownYears = new Set(window.years.map(entry => entry.year));
+  const currentYear = window.years.find(entry => entry.year === year);
   const unknownPast = Array.from({ length: Math.max(0, year - window.start) }, (_, index) =>
     window.start + index).some(past => !knownYears.has(past)) ||
-    window.years.some(entry => entry.year < year && (!entry.complete || entry.paidWeeks.length !== 18));
+    window.years.some(entry => entry.year < year && (!entry.complete || entry.paidWeeks.length !== 18)) ||
+    (G.phase === "REGULAR" && G.week > 1 && (!currentYear || !currentYear.complete));
   let projectedCapDollars = window.baseCapDollars;
   for (let projectedYear = window.start; projectedYear <= window.start + 2; projectedYear++) {
     if (!knownYears.has(projectedYear)) projectedCapDollars += Math.round(capForProjection * 1000000);
@@ -971,7 +981,7 @@ function viewCashFloorTracker(team) {
   const fraction = G.phase === "REGULAR" ? Math.max(0, Math.min(18, G.week - 1)) / 18 :
     G.phase === "OFFSEASON" ? 0 : 1;
   const onPace = window.spentDollars >= target * (window.yearInWindow - 1 + fraction) / 3;
-  const money = dollars => `$${(dollars / 1000000).toFixed(6)}M`;
+  const money = dollars => `$${(dollars / 1000000).toFixed(6).replace(/\.?0+$/, "")}M`;
   const rollover = G.pendingSeasonRollover
     ? G.pendingSeasonRollover.rolloverCaps[team.id] || 0 :
       Math.max(0, cap.space - team.roster.reduce((sum, player) => sum + getEarnedIncentives(player), 0));
@@ -1577,9 +1587,10 @@ function openPlayerModal(playerId) {
       <div class="row"><span>Years Remaining</span><b>${p.contract.yearsLeft} yrs</b></div>
       ${existingVoidYears ? `<div class="row"><span>Void Years</span><b>${existingVoidYears}</b></div>` : ""}
       <div class="row"><span>Base Salary</span><b>${fmtM(p.contract.baseSalary)}</b></div>
+      <div class="row"><span>Roster / Workout Bonuses</span><b>${fmtM(p.contract.rosterBonus || 0)} / ${fmtM(p.contract.workoutBonus || 0)}</b></div>
       <div class="row"><span>Prorated Signing Bonus</span><b>${fmtM(p.contract.proratedBonus)}/yr</b></div>
       ${p.contract.guaranteedBaseYears ? `<div class="row"><span>Guaranteed Base Years</span><b>${p.contract.guaranteedBaseYears}</b></div>` : ""}
-      <div class="row"><span>Total Cap Hit</span><b>${fmtM(p.contract.baseSalary + p.contract.proratedBonus)}</b></div>
+      <div class="row"><span>Total Cap Hit</span><b>${fmtM(getPlayerContractCapHit(p))}</b></div>
       ${hasIncentives ? `<div class="row"><span>Conditional Incentives</span><span>${fmtM(incentives.playingTime || 0)} for 14 games • ${fmtM(incentives.milestone || 0)} for ${getMilestoneDescription(p)}</span></div>` : ""}
       <div class="row"><span>Standard Cut Dead Cap</span><span style="color:var(--red)">${fmtM(dead.totalAccel)} (Saves ${fmtM(dead.netSavingsNow)})</span></div>
       ${canDesignatePostJune1 ? `<div class="row"><span>Post-June 1 Cut Split (${postJune1CutsRemaining}/2 remaining)</span><span>${fmtM(dead.postJuneNow)} now / ${fmtM(dead.postJuneNext)} next yr</span></div>` : ""}
@@ -1603,7 +1614,7 @@ function openPlayerModal(playerId) {
           </button>`}
       ${!restructureTerms.reason ? `<label>Additional void years
         <input id="restructureVoidYears" type="number" min="${minimumVoidYears}" max="${4 - existingVoidYears}" step="1" value="${minimumVoidYears}">
-        </label><button class="success" onclick="submitPlayerRestructure('${p.id}')">Restructure Base to Bonus</button>` : ""}
+        </label><button class="success" onclick="submitPlayerRestructure('${p.id}')">Restructure Base / Roster Bonus</button>` : ""}
       ${G.phase === "CONTRACT_DECISIONS" && p.squad === "ACTIVE" && !p.pendingContract && !p.pendingRelease
         ? `<button class="secondary" onclick="openFreeAgentNegotiationModal('${p.id}', true)">Negotiate Extension</button>` : ""}
       ${p.squad === "ACTIVE" && ["REGULAR", "OFFSEASON"].includes(G.phase)
