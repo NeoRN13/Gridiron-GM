@@ -1294,6 +1294,7 @@ function signFreeAgent(playerId, offer) {
     G.pendingContractDecisions = G.pendingContractDecisions.filter(id => id !== playerId);
     G.news.unshift(`${team.city} ${team.name} re-signed ${player.pos} ${player.name} to a ${offer.years}-year contract.`);
   } else {
+    recordCompensatorySigning(player, team, offer.baseSalary + offer.signingBonus / offer.years);
     discoverChipProspect(player);
     delete player.undraftedFreeAgent;
     player.contract = contract;
@@ -1350,6 +1351,7 @@ function signAiFreeAgents() {
           discoverChipProspect(player);
           delete player.undraftedFreeAgent;
           const marketAav = getPlayerMarketAav(player);
+          recordCompensatorySigning(player, team, marketAav);
           G.freeAgents = G.freeAgents.filter(candidate => candidate.id !== player.id);
           player.contract = { yearsLeft: 1, originalYears: 1, baseSalary: marketAav, proratedBonus: 0 };
           player.freeAgentAcquisitionYear = G.year + 1;
@@ -1649,14 +1651,9 @@ function initializeDraftOrder() {
   const picks = [];
   const compensatoryAwards = getCompensatoryPickAwards(G.draftYear);
   const compPicksByRound = new Map();
-  const compRoundSlots = [7, 7, 6, 6, 6];
-  let compIndex = 0;
-  for (let roundOffset = 0; roundOffset < compRoundSlots.length; roundOffset++) {
-    const roundAwards = [];
-    for (let slot = 0; slot < compRoundSlots[roundOffset] && compIndex < compensatoryAwards.length; slot++) {
-      roundAwards.push({ teamId: compensatoryAwards[compIndex++], pick: 33 + slot });
-    }
-    compPicksByRound.set(roundOffset + 3, roundAwards);
+  for (let round = 3; round <= 7; round++) {
+    compPicksByRound.set(round, compensatoryAwards.filter(award => award.round === round)
+      .map((award, index) => ({ teamId: award.teamId, pick: 33 + index })));
   }
   for (let round = 1; round <= 7; round++) {
     order.forEach((team, index) => {
@@ -1804,33 +1801,56 @@ function refreshTeamDraftPickAssets(year) {
   });
 }
 
-function getCompensatoryPickAwards(draftYear) {
-  const signedPlayers = G.teams.flatMap(team =>
-    team.roster.map(player => ({ player, currentTeamId: team.id })));
-  const awards = [];
-  G.teams.forEach(team => {
-    const qualifies = entry => entry.player.ovr >= 70 && entry.player.compensatoryEligible !== false &&
-      entry.player.freeAgentAcquisitionYear === draftYear;
-    const losses = signedPlayers.filter(entry =>
-      qualifies(entry) && entry.player.previousTeamId === team.id &&
-      entry.currentTeamId !== team.id);
-    const gains = signedPlayers.filter(entry =>
-      qualifies(entry) && entry.currentTeamId === team.id &&
-      Number.isInteger(entry.player.previousTeamId) && entry.player.previousTeamId !== team.id);
-    const netLosses = Math.min(4, Math.max(0, losses.length - gains.length));
-    const orderedLosses = losses.sort((a, b) => b.player.ovr - a.player.ovr);
-    for (let index = 0; index < netLosses; index++) {
-      awards.push({
-        teamId: team.id,
-        value: orderedLosses[index] ? orderedLosses[index].player.ovr : 0,
-        netLosses
-      });
-    }
+function recordCompensatorySigning(player, team, apy) {
+  if (G.phase !== "OFFSEASON" || G.offseasonStage !== "FREE_AGENCY" ||
+      player.compensatoryEligible !== true || player.freeAgentRights ||
+      player.compensatoryEligibleYear !== G.year + 1 ||
+      !Number.isInteger(player.previousTeamId) || player.previousTeamId === team.id) return;
+  if (!Array.isArray(G.compensatoryTransactions)) G.compensatoryTransactions = [];
+  const year = G.year + 1;
+  if (G.compensatoryTransactions.some(entry => entry.year === year && entry.playerId === player.id)) return;
+  const snapShare = Number.isFinite(player.snapShare) ? Math.max(0, Math.min(1, player.snapShare)) : 0;
+  const honors = Array.isArray(player.honors) ? player.honors : [];
+  const multiplier = 1 + snapShare * 0.1 +
+    (honors.includes("All-League") ? 0.05 : honors.includes("All-Star") ? 0.025 : 0);
+  const score = apy * multiplier;
+  const ratio = score / G.leagueBaseCap;
+  const round = ratio >= 0.06 ? 3 : ratio >= 0.04 ? 4 : ratio >= 0.025 ? 5 :
+    ratio >= 0.015 ? 6 : 7;
+  G.compensatoryTransactions.push({
+    year, playerId: player.id, playerName: player.name, fromTeamId: player.previousTeamId,
+    toTeamId: team.id, apy, score, round
   });
-  return awards.sort((a, b) =>
-    b.netLosses - a.netLosses || b.value - a.value || a.teamId - b.teamId)
-    .slice(0, 32)
-    .map(award => award.teamId);
+}
+
+function getCompensatoryPickTracker(draftYear) {
+  const transactions = (G.compensatoryTransactions || []).filter(entry => entry.year === draftYear);
+  const teams = G.teams.map(team => {
+    const losses = transactions.filter(entry => entry.fromTeamId === team.id);
+    const gains = transactions.filter(entry => entry.toTeamId === team.id)
+      .sort((a, b) => b.round - a.round || a.score - b.score);
+    const remaining = losses.slice();
+    const cancellations = [];
+    gains.forEach(gain => {
+      const eligible = remaining.filter(loss => gain.round <= loss.round)
+        .sort((a, b) => b.round - a.round || a.score - b.score);
+      if (!eligible.length) return;
+      const loss = eligible[0];
+      remaining.splice(remaining.indexOf(loss), 1);
+      cancellations.push({ gain, loss });
+    });
+    return { teamId: team.id, losses, gains, cancellations,
+      uncancelled: remaining.sort((a, b) => b.score - a.score).slice(0, 4) };
+  });
+  const awards = teams.flatMap(team => team.uncancelled.map(loss => ({
+    teamId: team.teamId, round: loss.round, score: loss.score, playerId: loss.playerId
+  }))).sort((a, b) => b.score - a.score || a.teamId - b.teamId ||
+    String(a.playerId).localeCompare(String(b.playerId))).slice(0, 32);
+  return { teams, awards };
+}
+
+function getCompensatoryPickAwards(draftYear) {
+  return getCompensatoryPickTracker(draftYear).awards;
 }
 
 function getRookieContract(overallPick, round) {
@@ -2296,6 +2316,7 @@ function processSeasonRolloverAndCap() {
       p.previousTeamId = t.id;
       p.compensatoryEligible = !released && !p.freeAgentRights &&
         getFreeAgentClassification(p) === "UFA";
+      p.compensatoryEligibleYear = p.compensatoryEligible ? G.year + 1 : null;
       G.freeAgents.push(p);
       return false;
     });

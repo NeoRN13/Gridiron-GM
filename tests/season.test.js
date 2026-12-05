@@ -517,7 +517,7 @@ test("user offer sheets to CPU rights holders resolve without qualifying for com
   assert.equal(run("G.offerSheets[0].compensation.length"), 0);
   assert.equal(run("signing.roster.includes(player)"), true);
   assert.equal(run("player.compensatoryEligible"), false);
-  assert.equal(run("getCompensatoryPickAwards(G.year+1).includes(original.id)"), false);
+  assert.equal(run("getCompensatoryPickAwards(G.year+1).some(award => award.teamId === original.id)"), false);
 });
 
 test("third consecutive franchise tags use 144 percent and reserve next-year cap", async () => {
@@ -1745,13 +1745,12 @@ test("compensatory picks fill Rounds 3–7 and a 256-pick draft preserves roster
       let signing = 0;
       for (let formerTeamId = 0; formerTeamId < 8; formerTeamId++) {
         for (let loss = 0; loss < 4; loss++) {
-          const player = genPlayer("WR", false, "depth");
-          player.id = "compensatory_" + signing;
-          player.ovr = 70 + loss;
-          player.previousTeamId = formerTeamId;
-          player.freeAgentAcquisitionYear = year;
-          player.squad = "ROOKIE";
-          G.teams[8 + (signing % 24)].roster.push(player);
+          const round = signing < 7 ? 3 : signing < 14 ? 4 :
+            signing < 20 ? 5 : signing < 26 ? 6 : 7;
+          if (!G.compensatoryTransactions) G.compensatoryTransactions = [];
+          G.compensatoryTransactions.push({year, playerId:"compensatory_" + signing,
+            playerName:"Fictional Player", fromTeamId:formerTeamId,
+            toTeamId:8 + (signing % 24), apy:10, score:40 - signing, round});
           signing++;
         }
       }
@@ -1821,6 +1820,49 @@ test("compensatory picks fill Rounds 3–7 and a 256-pick draft preserves roster
   assert.deepEqual(result.userRoster, {
     active: 53, practice: 16, rookies: 7, capFinite: true, capUnderLimit: true
   });
+});
+
+test("compensatory transactions exclude releases and post-draft signings and cancel comparable gains", async () => {
+    const context = await createGame();
+    const result = JSON.parse(JSON.stringify(vm.runInContext(`(() => {
+      G.phase = "OFFSEASON"; G.offseasonStage = "FREE_AGENCY";
+      const make = (id, from, eligible) => ({id, name:id, previousTeamId:from,
+        compensatoryEligible:eligible, compensatoryEligibleYear:G.year+1});
+      const team = G.teams[0], other = G.teams[1], third = G.teams[2];
+      recordCompensatorySigning(make("loss", 0, true), other, G.leagueBaseCap * 0.05);
+      recordCompensatorySigning(make("gain", 2, true), team, G.leagueBaseCap * 0.06);
+      recordCompensatorySigning(make("released", 0, false), other, G.leagueBaseCap * 0.1);
+      const old = make("old", 0, true); old.compensatoryEligibleYear--;
+      recordCompensatorySigning(old, other, G.leagueBaseCap * 0.1);
+      recordCompensatorySigning(make("loss", 0, true), other, G.leagueBaseCap * 0.05);
+      G.offseasonStage = "DRAFT";
+      recordCompensatorySigning(make("late", 0, true), third, G.leagueBaseCap * 0.1);
+      const tracker = getCompensatoryPickTracker(G.year + 1);
+      return {count:G.compensatoryTransactions.length,
+        canceled:tracker.teams[0].cancellations.length,
+        awards:tracker.awards.filter(award => award.teamId === 0).length};
+    })()`, context)));
+    assert.deepEqual(result, {count:2, canceled:1, awards:0});
+});
+
+test("compensatory awards respect per-team and league limits and gain tiers", async () => {
+  const context = await createGame();
+  const result = JSON.parse(JSON.stringify(vm.runInContext(`(() => {
+    G.compensatoryTransactions = [];
+    for (let team = 0; team < 10; team++) {
+      for (let i = 0; i < 5; i++) G.compensatoryTransactions.push({
+        year:G.year+1, playerId:team+":"+i, playerName:"Fictional Player",
+        fromTeamId:team, toTeamId:31, apy:15, score:30-i, round:3
+      });
+    }
+    G.compensatoryTransactions.push({year:G.year+1, playerId:"low-gain",
+      playerName:"Fictional Player", fromTeamId:30, toTeamId:0, apy:1, score:1, round:7});
+    const tracker = getCompensatoryPickTracker(G.year+1);
+    return {count:tracker.awards.length, max:Math.max(...G.teams.map(team =>
+      tracker.awards.filter(award => award.teamId === team.id).length)),
+      cancellations:tracker.teams[0].cancellations.length};
+  })()`, context)));
+  assert.deepEqual(result, {count:32, max:4, cancellations:0});
 });
 
 test("CPU draft evaluation blends scouted OVR/POT, positional needs, and Round 1 premiums", async () => {

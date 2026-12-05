@@ -90,6 +90,7 @@ function render() {
   else if (currentTab === "free-agents") main.innerHTML = viewFreeAgents();
   else if (currentTab === "finances") main.innerHTML = viewFinances();
   else if (currentTab === "draft") main.innerHTML = viewDraft();
+  else if (currentTab === "compensatory") main.innerHTML = viewCompensatoryTracker();
   else if (currentTab === "league") main.innerHTML = viewLeague();
   else if (currentTab === "stats") main.innerHTML = viewStats();
   else if (currentTab === "gm") main.innerHTML = viewGmOffice();
@@ -577,6 +578,7 @@ function viewFreeAgents() {
   const pendingSheets = (G.offerSheets || []).filter(sheet =>
     sheet.status === "PENDING" && sheet.originalTeamId === G.userTeamId);
   return `
+    ${offSeason ? viewCompensatoryTracker() : ""}
     ${pendingSheets.length ? `<div class="card"><div class="card-header"><span>Offer Sheets Awaiting Your Decision</span></div>
       ${pendingSheets.map(sheet => {
         const player = G.freeAgents.find(candidate => candidate.id === sheet.playerId);
@@ -615,6 +617,21 @@ function viewFreeAgents() {
       ` : ""}
     </div>
   `;
+}
+
+function viewCompensatoryTracker() {
+  const tracker = getCompensatoryPickTracker(G.year + 1);
+  const team = tracker.teams.find(entry => entry.teamId === G.userTeamId);
+  const awards = tracker.awards.filter(award => award.teamId === G.userTeamId);
+  const describe = entry => `${escapeGmText(entry.playerName)} (${fmtM(entry.apy)}/yr, round ${entry.round})`;
+  return `<div class="card">
+    <div class="card-header"><span>Compensatory Pick Tracker</span></div>
+    <div class="row"><span>Qualifying losses</span><span>${team.losses.length ? team.losses.map(describe).join(", ") : "None"}</span></div>
+    <div class="row"><span>Qualifying gains</span><span>${team.gains.length ? team.gains.map(describe).join(", ") : "None"}</span></div>
+    <div class="row"><span>Cancellations</span><span>${team.cancellations.length ? team.cancellations.map(pair =>
+      `${escapeGmText(pair.gain.playerName)} cancels ${escapeGmText(pair.loss.playerName)}`).join(", ") : "None"}</span></div>
+    <div class="row"><span>Projected picks</span><span>${awards.length ? awards.map(award => `Round ${award.round}`).join(", ") : "None"}</span></div>
+  </div>`;
 }
 
 function openOfferSheetModal(sheetId) {
@@ -1191,6 +1208,7 @@ function viewDraft() {
   const offers = G.draftTradeOffers || [];
 
   return `
+    ${G.phase === "OFFSEASON" ? viewCompensatoryTracker() : ""}
     <div class="card">
       <div class="card-header">
         <span>${G.year + 1} Combine & Draft</span>
