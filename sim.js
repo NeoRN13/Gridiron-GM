@@ -384,7 +384,7 @@ function getEffectiveOvr(player) {
 
 function ensureProgressionAttributes(player) {
   if (!player.motivationArchetype) player.motivationArchetype = generateMotivationArchetype();
-  if (!Array.isArray(player.traits)) player.traits = [];
+  ensureContractTraits(player);
   if (!player.progressionBaseline) {
     PROGRESSION_ATTRIBUTES.forEach(key => {
       if (!Number.isFinite(player[key])) player[key] = player.ovr;
@@ -452,10 +452,10 @@ function progressionDeclineAge(pos) {
 }
 
 function isTopTenExtension(player, contract) {
-  const apy = contract.baseSalary + contract.proratedBonus;
+  const apy = contract.baseSalary + contract.proratedBonus + getContractRosterAndWorkoutBonus(contract);
   const higher = G.teams.flatMap(team => team.roster).filter(peer => peer.id !== player.id &&
     peer.pos === player.pos && peer.squad === "ACTIVE" && peer.contract &&
-    peer.contract.baseSalary + peer.contract.proratedBonus > apy).length;
+    getPlayerContractCapHit(peer) > apy).length;
   return higher < 10;
 }
 
@@ -698,9 +698,41 @@ function isPlayerAvailable(player) {
     !player.injury.playingThrough);
 }
 
+function getAccruedSeasons(player) {
+  if (!Number.isInteger(player.accruedSeasons) || player.accruedSeasons < 0) {
+    player.accruedSeasons = player.draftYear
+      ? Math.max(0, G.year - player.draftYear)
+      : Math.max(0, player.age - 22);
+  }
+  return player.accruedSeasons;
+}
+
+function getFreeAgentClassification(player) {
+  const seasons = getAccruedSeasons(player);
+  return seasons < 3 ? "ERFA" : seasons === 3 ? "RFA" : "UFA";
+}
+
+function recordAccruedSeason(player, year) {
+  if (player.accruedSeasonLastRecordedYear === year) return;
+  const games = player.accruedSeasonGamesYear === year
+    ? player.accruedSeasonGames : ensureStats(player).games;
+  if (games >= 6) player.accruedSeasons = getAccruedSeasons(player) + 1;
+  player.accruedSeasonLastRecordedYear = year;
+}
+
 function simSingleGame(game, isUserGame) {
   const home = G.teams[game.homeId];
   const away = G.teams[game.awayId];
+  if (G.phase === "REGULAR" && game.countsForStandings !== false && !game.played) {
+    [home, away].forEach(team => team.roster.forEach(player => {
+      if (player.squad !== "ACTIVE" || player.suspensionGames > 0) return;
+      if (player.accruedSeasonGamesYear !== G.year) {
+        player.accruedSeasonGamesYear = G.year;
+        player.accruedSeasonGames = Math.min(17, ensureStats(player).games);
+      }
+      player.accruedSeasonGames++;
+    }));
+  }
   [home, away].forEach(team => team.roster.forEach(player => {
     if (player.squad === "ACTIVE" && player.hiddenTraits &&
         player.hiddenTraits.includes("OffFieldBaggage") &&
@@ -912,6 +944,7 @@ function simWeek() {
   if (cap.space < 0) { alert(`Over salary cap by ${fmtM(Math.abs(cap.space))}. Clear cap space first.`); return; }
 
   if (G.phase === "REGULAR" && G.week <= 18) {
+    G.teams.forEach(team => recordRegularWeekCash(team, G.year, G.week));
     if (G.week >= 6 && G.week <= 14) generateWeeklyScoutBuzz(G.week);
     G.lastWeekLogs = [];
     G.schedule[G.week - 1].forEach(g => {
@@ -950,6 +983,91 @@ function getPlayerAskingTerms(player) {
   };
 }
 
+function recordPlayerCashPayment(team, player, amount, category, year, options = {}) {
+  if (!Number.isFinite(amount) || amount < 0 || !Number.isInteger(year)) {
+    throw new Error("Invalid player cash payment.");
+  }
+  const amountDollars = Math.round(amount * 1000000);
+  if (amountDollars === 0) return;
+  if (!Array.isArray(team.playerCashPayments)) team.playerCashPayments = [];
+  const payment = { year, playerId: player.id, category, amountDollars };
+  if (Number.isInteger(options.week)) payment.week = options.week;
+  team.playerCashPayments.push(payment);
+  if (options.debitCash !== false) {
+    team.cash = Math.round((team.cash - amountDollars / 1000000) * 1000000) / 1000000;
+  }
+}
+
+function recordRegularWeekCash(team, year, week) {
+  if (!Array.isArray(team.cashFloorYears)) team.cashFloorYears = [];
+  let season = team.cashFloorYears.find(entry => entry.year === year);
+  if (!season) {
+    season = { year, baseCapDollars: Math.round(G.leagueBaseCap * 1000000),
+      complete: week === 1, paidWeeks: [] };
+    team.cashFloorYears.push(season);
+  }
+  if (season.paidWeeks.includes(week)) return;
+  if (week !== season.paidWeeks.length + 1) season.complete = false;
+  team.roster.filter(player => player.squad === "ACTIVE" || player.squad === "PS")
+    .forEach(player => {
+      if (player.squad === "ACTIVE" && player.suspensionGames > 0) return;
+      if (player.squad === "ACTIVE") {
+        ["rosterBonus", "workoutBonus"].forEach(category => {
+          const paidYear = `${category}PaidYear`;
+          if (player.contract[paidYear] === year || !(player.contract[category] > 0)) return;
+          recordPlayerCashPayment(team, player, player.contract[category], category, year,
+            { week, debitCash: false });
+          player.contract[paidYear] = year;
+        });
+      }
+      const annualSalary = Number.isFinite(player.contract.payrollBaseSalary)
+        ? player.contract.payrollBaseSalary : player.contract.baseSalary;
+      const salaryDollars = Math.round(annualSalary * 1000000);
+      const installment = Math.round(salaryDollars * week / 18) -
+        Math.round(salaryDollars * (week - 1) / 18);
+      recordPlayerCashPayment(team, player, installment / 1000000, "baseSalary", year,
+        { week, debitCash: false });
+    });
+  season.paidWeeks.push(week);
+}
+
+function getCashFloorWindow(team, year) {
+  const start = 2026 + Math.floor((year - 2026) / 3) * 3;
+  const years = (team.cashFloorYears || []).filter(entry => entry.year >= start && entry.year <= year);
+  const spentDollars = (team.playerCashPayments || [])
+    .filter(payment => payment.year >= start && payment.year <= year)
+    .reduce((sum, payment) => sum + payment.amountDollars, 0);
+  const baseCapDollars = years.reduce((sum, entry) => sum + entry.baseCapDollars, 0);
+  const complete = years.length === 3 && years.every(entry => entry.complete && entry.paidWeeks.length === 18);
+  return { start, yearInWindow: year - start + 1, years, spentDollars, baseCapDollars,
+    minimumDollars: Math.floor((baseCapDollars * 9 + 9) / 10), complete };
+}
+
+function assessCashFloor(team, year, rollover) {
+  const window = getCashFloorWindow(team, year);
+  if (window.yearInWindow !== 3 || !window.complete) return rollover;
+  if (!Array.isArray(team.cashFloorPenalties)) team.cashFloorPenalties = [];
+  if (team.cashFloorPenalties.some(entry => entry.windowStart === window.start)) return rollover;
+  const deficit = Math.max(0, window.minimumDollars - window.spentDollars);
+  const players = team.roster.slice().sort((a, b) => String(a.id).localeCompare(String(b.id)));
+  if (deficit && !players.length) throw new Error("Cannot distribute a cash floor penalty without roster players.");
+  const fromRollover = Math.min(Math.round(rollover * 1000000), deficit);
+  const cashCharge = deficit - fromRollover;
+  const distributions = players.map((player, index) => ({
+    playerId: player.id,
+    amountDollars: Math.floor(deficit / players.length) + (index < deficit % players.length ? 1 : 0)
+  })).filter(entry => entry.amountDollars > 0);
+  team.cash = Math.round(team.cash * 1000000 - cashCharge) / 1000000;
+  team.cashFloorPenalties.push({ windowStart: window.start, year, deficitDollars: deficit,
+    rolloverDollars: fromRollover, cashDollars: cashCharge, distributions });
+  if (deficit) G.news.unshift(`${team.city} ${team.name} paid a cash floor shortfall of $${(deficit / 1000000).toFixed(6)}M to its roster.`);
+  return (Math.round(rollover * 1000000) - fromRollover) / 1000000;
+}
+
+function getCurrentPlayerPaymentYear() {
+  return G.phase === "OFFSEASON" ? G.year + 1 : G.year;
+}
+
 function getMilestoneDescription(player) {
   const milestones = {
     QB: "30 passing TDs",
@@ -967,33 +1085,95 @@ function getMilestoneDescription(player) {
 function getProjectedTeamCapSpace(team) {
   const rollover = G.pendingSeasonRollover;
   if (!rollover) return getTeamCapInfo(team).space;
-  const commitments = team.roster.reduce((total, player) => {
-    if (player.pendingRelease) return total;
-    if (player.squad === "ACTIVE") {
-      const contract = player.pendingContract || player.contract;
-      if (!player.pendingContract && player.contract.yearsLeft <= 1) return total;
-      return total + contract.baseSalary + contract.proratedBonus;
-    }
-    if (player.pendingContract) return total + 0.3;
-    return player.contract.yearsLeft > 1 ? total + 0.3 : total;
-  }, team.deadCapNext);
-  return round1(rollover.nextLeagueBaseCap + (rollover.rolloverCaps[team.id] || 0) - commitments);
+  const commitments = team.roster.reduce((total, player) =>
+    total + getProjectedPlayerCommitment(player), team.deadCapNext);
+  return roundMoney(rollover.nextLeagueBaseCap + (rollover.rolloverCaps[team.id] || 0) - commitments);
 }
 
-function getNegotiationCapPreview(team, offer) {
-  const capBefore = G.phase === "CONTRACT_DECISIONS"
+function getFutureBonusSchedule(contract) {
+  if (Array.isArray(contract.bonusProrationSchedule)) return contract.bonusProrationSchedule.slice(1);
+  return Array.from({ length: Math.max(0, contract.yearsLeft - 1) }, () => contract.proratedBonus);
+}
+
+function getFutureGuaranteedBaseSchedule(contract) {
+  if (Array.isArray(contract.guaranteedBaseSchedule)) return contract.guaranteedBaseSchedule.slice(1);
+  if (!Number.isFinite(contract.guaranteedAmount) || !contract.guaranteePercentage) return [];
+  const futureBonus = getFutureBonusSchedule(contract).reduce((sum, amount) => sum + amount, 0);
+  const annualGuarantee = (contract.baseSalary + contract.proratedBonus) * contract.guaranteePercentage;
+  let remaining = roundMoney(Math.max(0, contract.guaranteedAmount - annualGuarantee - futureBonus));
+  const futureBase = Number.isFinite(contract.baseSalaryAfterRestructure)
+    ? contract.baseSalaryAfterRestructure : Number.isFinite(contract.baseSalaryAfterTrade)
+      ? contract.baseSalaryAfterTrade : contract.baseSalary;
+  return Array.from({ length: Math.max(0, contract.yearsLeft - 1) }, () => {
+    const amount = roundMoney(Math.min(futureBase, remaining));
+    remaining = roundMoney(Math.max(0, remaining - amount));
+    return amount;
+  });
+}
+
+function getProjectedPlayerCommitment(player) {
+  const contract = player.pendingContract || player.contract;
+  if (player.freeAgentRights && !player.pendingContract) {
+    return round1(player.freeAgentRights.salary +
+      getFutureBonusSchedule(contract).reduce((sum, amount) => sum + amount, 0));
+  }
+  if (!player.pendingContract && (player.pendingRelease || contract.yearsLeft <= 1)) {
+    return round1(getFutureBonusSchedule(contract).reduce((sum, amount) => sum + amount, 0));
+  }
+  if (player.squad !== "ACTIVE") return 0.3;
+  const bonus = !player.pendingContract && Array.isArray(contract.bonusProrationSchedule)
+    ? contract.bonusProrationSchedule[1] || 0 : contract.proratedBonus;
+  const base = !player.pendingContract && Number.isFinite(contract.baseSalaryAfterRestructure)
+    ? contract.baseSalaryAfterRestructure : !player.pendingContract && Number.isFinite(contract.baseSalaryAfterTrade)
+      ? contract.baseSalaryAfterTrade : contract.baseSalary;
+  const rosterBonus = !player.pendingContract && Number.isFinite(contract.rosterBonusAfterRestructure)
+    ? contract.rosterBonusAfterRestructure : !player.pendingContract && Number.isFinite(contract.rosterBonusAfterTrade)
+      ? contract.rosterBonusAfterTrade : contract.rosterBonus || 0;
+  const workoutBonus = !player.pendingContract && Number.isFinite(contract.workoutBonusAfterTrade)
+    ? contract.workoutBonusAfterTrade : contract.workoutBonus || 0;
+  return round1(base + bonus + rosterBonus + workoutBonus + (player.pendingVoidAcceleration || 0));
+}
+
+function getOfferBonusSchedule(player, offer, isResigning) {
+  const voidYears = offer.voidYears === undefined ? 0 : offer.voidYears;
+  if (!Number.isInteger(voidYears) || voidYears < 0 || voidYears > 4) return null;
+  const carried = isResigning ? getFutureBonusSchedule(player.contract) : [];
+  if (carried.length > offer.years) return null;
+  const length = offer.years + voidYears;
+  const proratedYears = Math.min(5, length);
+  const tenths = Math.round(offer.signingBonus * 10);
+  return Array.from({ length }, (_, index) => round1((carried[index] || 0) +
+    (index < proratedYears
+      ? (Math.floor(tenths / proratedYears) + (index < tenths % proratedYears ? 1 : 0)) / 10
+      : 0)));
+}
+
+function getNegotiationCapPreview(team, offer, player = null) {
+  let capBefore = G.phase === "CONTRACT_DECISIONS"
     ? getProjectedTeamCapSpace(team)
     : getTeamCapInfo(team).space;
   const years = Number(offer.years);
   const baseSalary = Number(offer.baseSalary);
   const signingBonus = Number(offer.signingBonus);
+  const rosterBonus = offer.rosterBonus === undefined ? 0 : Number(offer.rosterBonus);
+  const workoutBonus = offer.workoutBonus === undefined ? 0 : Number(offer.workoutBonus);
   if (!Number.isInteger(years) || years < 1 || years > 5 ||
       !Number.isFinite(baseSalary) || baseSalary <= 0 ||
-      !Number.isFinite(signingBonus) || signingBonus < 0) {
+      !Number.isFinite(signingBonus) || signingBonus < 0 ||
+      !Number.isFinite(rosterBonus) || rosterBonus < 0 ||
+      !Number.isFinite(workoutBonus) || workoutBonus < 0) {
     return { capBefore, capHit: null, capAfter: null };
   }
-  const capHit = round1(baseSalary + signingBonus / years);
-  return { capBefore, capHit, capAfter: round1(capBefore - capHit) };
+  const isResigning = G.phase === "CONTRACT_DECISIONS" && player;
+  if (isResigning && G.pendingSeasonRollover) {
+    capBefore = roundMoney(capBefore + getProjectedPlayerCommitment(player));
+  } else if (player && player.freeAgentRights && player.freeAgentRights.teamId === team.id) {
+    capBefore = roundMoney(capBefore + player.freeAgentRights.salary);
+  }
+  const schedule = getOfferBonusSchedule(player, { ...offer, years, signingBonus }, isResigning);
+  if (!schedule) return { capBefore, capHit: null, capAfter: null };
+  const capHit = round1(baseSalary + rosterBonus + workoutBonus + schedule[0]);
+  return { capBefore, capHit, capAfter: roundMoney(capBefore - capHit) };
 }
 
 function getPositionContractComparison(player, offerCapHit) {
@@ -1003,7 +1183,7 @@ function getPositionContractComparison(player, offerCapHit) {
       candidate.contract && Number.isFinite(candidate.contract.baseSalary) &&
       Number.isFinite(candidate.contract.proratedBonus))
     .map(candidate => ({
-      capHit: candidate.contract.baseSalary + candidate.contract.proratedBonus,
+      capHit: getPlayerContractCapHit(candidate),
       ovr: candidate.ovr,
       age: candidate.age
     }));
@@ -1031,6 +1211,13 @@ function getPositionContractComparison(player, offerCapHit) {
   };
 }
 
+function getReservedRosterSlots(team, excludingPlayerId = null, excludingSheetId = null) {
+  return (G.freeAgents || []).filter(player => player.id !== excludingPlayerId &&
+    player.freeAgentRights && player.freeAgentRights.teamId === team.id).length +
+    (G.offerSheets || []).filter(sheet => sheet.status === "PENDING" &&
+      sheet.id !== excludingSheetId && sheet.signingTeamId === team.id).length;
+}
+
 function evaluateFreeAgentOffer(player, team, offer) {
   const isResigning = G.phase === "CONTRACT_DECISIONS";
   if (!isResigning && G.phase !== "OFFSEASON") {
@@ -1038,10 +1225,19 @@ function evaluateFreeAgentOffer(player, team, offer) {
   }
   const playerIsAvailable = player && (isResigning
     ? team.roster.some(candidate => candidate.id === player.id) &&
-      G.pendingContractDecisions.includes(player.id)
+      !player.pendingContract && !player.pendingRelease &&
+      (G.pendingContractDecisions.includes(player.id) || player.contract.yearsLeft > 1)
     : G.freeAgents.some(candidate => candidate.id === player.id));
   if (!player || !playerIsAvailable) {
     return { accepted: false, reason: "This player is no longer available." };
+  }
+  if (!isResigning && player.freeAgentRights && player.freeAgentRights.type === "ERFA" &&
+      player.freeAgentRights.teamId !== team.id) {
+    return { accepted: false, reason: "Exclusive-rights players cannot negotiate with another team." };
+  }
+  if (!isResigning && (G.offerSheets || []).some(sheet =>
+    sheet.status === "PENDING" && sheet.playerId === player.id)) {
+    return { accepted: false, reason: "This player already has a pending offer sheet." };
   }
   if (isResigning && player.squad === "PS") {
     return { accepted: false, reason: "Practice-squad contracts are renewed at the standard rate." };
@@ -1049,21 +1245,55 @@ function evaluateFreeAgentOffer(player, team, offer) {
   if (!offer || typeof offer !== "object") {
     return { accepted: false, reason: "Enter a valid contract offer." };
   }
-  const money = [offer.baseSalary, offer.signingBonus, offer.playingTimeBonus, offer.milestoneBonus];
+  ensureContractTraits(player);
+  if (offer.autoRestructureClause !== undefined && typeof offer.autoRestructureClause !== "boolean") {
+    return { accepted: false, reason: "Select a valid auto-restructure clause option." };
+  }
+  if (offer.rollingGuarantee !== undefined && typeof offer.rollingGuarantee !== "boolean") {
+    return { accepted: false, reason: "Select a valid rolling guarantee option." };
+  }
+  const rosterBonus = offer.rosterBonus === undefined ? 0 : offer.rosterBonus;
+  const workoutBonus = offer.workoutBonus === undefined ? 0 : offer.workoutBonus;
+  const money = [offer.baseSalary, offer.signingBonus, offer.playingTimeBonus, offer.milestoneBonus,
+    rosterBonus, workoutBonus];
   if (!Number.isInteger(offer.years) || offer.years < 1 || offer.years > 5 ||
       money.some(amount => !Number.isFinite(amount) || amount < 0) || offer.baseSalary <= 0) {
     return { accepted: false, reason: "Enter a valid contract term and non-negative offer amounts." };
   }
-  if (!isResigning && team.roster.filter(p => p.squad === "ACTIVE").length >= 53) {
+  if (offer.rollingGuarantee && offer.years < 2) {
+    return { accepted: false, reason: "Rolling guarantees require a multi-year contract." };
+  }
+  if (offer.autoRestructureClause && !canOfferAutoRestructureClause(player, isResigning, offer.years)) {
+    return { accepted: false, reason: "The auto-restructure clause requires a long-term extension for a Team Loyal player rated 90 or higher without the Mercenary trait." };
+  }
+  const reservedSlots = getReservedRosterSlots(team, player.id);
+  if (!isResigning && team.roster.filter(p => p.squad === "ACTIVE").length + reservedSlots >= 53) {
     return { accepted: false, reason: "Your active roster is full. Create a roster spot before signing a player." };
   }
-  const capHit = round1(offer.baseSalary + offer.signingBonus / offer.years);
-  const capSpace = isResigning ? getProjectedTeamCapSpace(team) : getTeamCapInfo(team).space;
+  const schedule = getOfferBonusSchedule(player, offer, isResigning);
+  if (!schedule) {
+    return { accepted: false, reason: "Enter 0–4 void years and extend through all remaining bonus years." };
+  }
+  const carriedGuaranteeYears = isResigning
+    ? Math.max(0, (player.contract.guaranteedBaseYears || 0) - 1) : 0;
+  const carriedGuaranteeSchedule = isResigning ? getFutureGuaranteedBaseSchedule(player.contract) : [];
+  if (carriedGuaranteeSchedule.some(amount => amount > offer.baseSalary)) {
+    return { accepted: false, reason: "The extension must preserve the player's vested future base salary." };
+  }
+  if (carriedGuaranteeYears > 0) {
+    const previousFutureBase = Number.isFinite(player.contract.baseSalaryAfterRestructure)
+      ? player.contract.baseSalaryAfterRestructure : player.contract.baseSalary;
+    if (offer.baseSalary < previousFutureBase) {
+      return { accepted: false, reason: "The extension must preserve the player's vested future base salary." };
+    }
+  }
+  const capHit = round1(offer.baseSalary + rosterBonus + workoutBonus + schedule[0]);
+  const capSpace = getNegotiationCapPreview(team, offer, player).capBefore;
   if (capHit > capSpace) return { accepted: false, reason: `That offer adds ${fmtM(capHit)} to the cap, but only ${fmtM(capSpace)} is available.` };
   if (offer.signingBonus > team.cash) return { accepted: false, reason: `The signing bonus exceeds your available cash of ${fmtM(team.cash)}.` };
 
   const marketAav = getPlayerMarketAav(player);
-  const offerAav = offer.baseSalary + offer.signingBonus / offer.years +
+  const offerAav = offer.baseSalary + rosterBonus + workoutBonus + offer.signingBonus / offer.years +
     (offer.playingTimeBonus + offer.milestoneBonus) * 0.5;
   const preferences = getPlayerPreferences(player);
   const gamesPlayed = Math.max(1, team.wins + team.losses);
@@ -1098,6 +1328,12 @@ function evaluateFreeAgentOffer(player, team, offer) {
   };
 }
 
+function canOfferAutoRestructureClause(player, isResigning, years) {
+  return Boolean(isResigning && years >= 3 && player && player.ovr >= 90 &&
+    Array.isArray(player.traits) && player.traits.includes("Team Loyal") &&
+    !player.traits.includes("Mercenary"));
+}
+
 function signFreeAgent(playerId, offer) {
   const team = G.teams[G.userTeamId];
   const isResigning = G.phase === "CONTRACT_DECISIONS";
@@ -1107,13 +1343,27 @@ function signFreeAgent(playerId, offer) {
   if (!player) return { accepted: false, reason: "This player is no longer available." };
   const response = evaluateFreeAgentOffer(player, team, offer);
   if (!response.accepted) return response;
+  if (!isResigning && player.freeAgentRights && player.freeAgentRights.teamId !== team.id) {
+    return submitProtectedOffer(team, player, offer, response.capHit);
+  }
 
-  team.cash = round1(team.cash - offer.signingBonus);
+  recordPlayerCashPayment(team, player, offer.signingBonus, "signingBonus",
+    isResigning ? G.year + 1 : getCurrentPlayerPaymentYear());
+  const bonusProrationSchedule = getOfferBonusSchedule(player, offer, isResigning);
   const contract = {
     yearsLeft: offer.years,
     originalYears: offer.years,
     baseSalary: round1(offer.baseSalary),
-    proratedBonus: round1(offer.signingBonus / offer.years),
+    rosterBonus: round1(offer.rosterBonus || 0),
+    workoutBonus: round1(offer.workoutBonus || 0),
+    proratedBonus: bonusProrationSchedule[0],
+    bonusProrationSchedule,
+    voidYears: offer.voidYears || 0,
+    autoRestructureClause: Boolean(offer.autoRestructureClause),
+    rollingGuarantee: Boolean(offer.rollingGuarantee),
+    guaranteedBaseYears: Math.max(offer.rollingGuarantee ? Math.min(2, offer.years) : 0,
+      isResigning ? Math.max(0, (player.contract.guaranteedBaseYears || 0) - 1) : 0),
+    guaranteedBaseSchedule: isResigning ? getFutureGuaranteedBaseSchedule(player.contract) : [],
     incentives: {
       playingTime: round1(offer.playingTimeBonus),
       milestone: round1(offer.milestoneBonus)
@@ -1121,15 +1371,27 @@ function signFreeAgent(playerId, offer) {
   };
   if (isResigning) {
     player.pendingContract = contract;
+    if (player.draftedBy === team.id) {
+      ensureContractTraits(player);
+      if (!player.traits.includes("Mercenary")) addProgressionTrait(player, "Team Loyal", []);
+    }
     player.pendingTopExtension = isTopTenExtension(player, contract);
     player.pendingHighGuarantee = offer.signingBonus >=
       (offer.baseSalary * offer.years + offer.signingBonus) * 0.5;
     G.pendingContractDecisions = G.pendingContractDecisions.filter(id => id !== playerId);
     G.news.unshift(`${team.city} ${team.name} re-signed ${player.pos} ${player.name} to a ${offer.years}-year contract.`);
   } else {
+    recordCompensatorySigning(player, team, offer.baseSalary + (offer.rosterBonus || 0) +
+      (offer.workoutBonus || 0) + offer.signingBonus / offer.years);
     discoverChipProspect(player);
     delete player.undraftedFreeAgent;
     player.contract = contract;
+    if (player.freeAgentRights) {
+      player.compensatoryEligible = false;
+      delete player.freeAgentRights;
+    } else if (G.offseasonStage !== "FREE_AGENCY") {
+      player.compensatoryEligible = false;
+    }
     player.squad = "ACTIVE";
     player.freeAgentAcquisitionYear = G.year + 1;
     team.roster.push(player);
@@ -1144,20 +1406,47 @@ function signFreeAgent(playerId, offer) {
 function signAiFreeAgents() {
   G.teams.filter(team => team.id !== G.userTeamId).forEach(team => {
     Object.entries(POS_TARGETS).forEach(([position, target]) => {
-      while (team.roster.filter(player => player.squad === "ACTIVE" && player.pos === position).length < target) {
+      const attempted = new Set();
+      const heldPlayers = () => (G.freeAgents || []).filter(player =>
+        player.freeAgentRights && player.freeAgentRights.teamId === team.id);
+      const pendingOffers = () => (G.offerSheets || []).filter(sheet =>
+        sheet.status === "PENDING" && sheet.signingTeamId === team.id);
+      while (team.roster.filter(player => player.squad === "ACTIVE" && player.pos === position).length +
+          heldPlayers().filter(player => player.pos === position).length +
+          pendingOffers().filter(sheet => {
+            const player = G.freeAgents.find(candidate => candidate.id === sheet.playerId);
+            return player && player.pos === position;
+          }).length < target) {
+        if (team.roster.filter(player => player.squad === "ACTIVE").length +
+            heldPlayers().length + pendingOffers().length >= 53) break;
         const capSpace = getTeamCapInfo(team).space;
         if (capSpace < 0.9) break;
         const available = G.freeAgents
-          .filter(player => player.pos === position && getPlayerMarketAav(player) <= capSpace)
+          .filter(player => player.pos === position && getPlayerMarketAav(player) <= capSpace &&
+            !attempted.has(player.id) && !(G.offerSheets || []).some(sheet =>
+              sheet.status === "PENDING" && sheet.playerId === player.id))
           .sort((a, b) => b.ovr - a.ovr);
         let player = available[0];
         if (player) {
+          if (player.freeAgentRights) {
+            attempted.add(player.id);
+            const offer = { years: 1, baseSalary: round1(getPlayerMarketAav(player) * 1.1),
+              signingBonus: 0, playingTimeBonus: 0, milestoneBonus: 0 };
+            const response = evaluateFreeAgentOffer(player, team, offer);
+            if (response.accepted) submitProtectedOffer(team, player, offer, response.capHit);
+            continue;
+          }
           discoverChipProspect(player);
           delete player.undraftedFreeAgent;
           const marketAav = getPlayerMarketAav(player);
+          const floorNeed = getCpuCashFloorNeed(team);
+          const premium = Math.max(0, Math.min(floorNeed, capSpace - marketAav, marketAav));
+          const salary = Math.floor((marketAav + premium) * 10 + 1e-8) / 10;
+          recordCompensatorySigning(player, team, salary);
           G.freeAgents = G.freeAgents.filter(candidate => candidate.id !== player.id);
-          player.contract = { yearsLeft: 1, originalYears: 1, baseSalary: marketAav, proratedBonus: 0 };
+          player.contract = { yearsLeft: 1, originalYears: 1, baseSalary: salary, proratedBonus: 0 };
           player.freeAgentAcquisitionYear = G.year + 1;
+          if (G.offseasonStage !== "FREE_AGENCY") player.compensatoryEligible = false;
         } else {
           player = genPlayer(position, false, "depth");
           player.contract = { yearsLeft: 1, originalYears: 1, baseSalary: 0.9, proratedBonus: 0 };
@@ -1166,7 +1455,76 @@ function signAiFreeAgents() {
         team.roster.push(player);
       }
     });
+    improveCpuCashFloor(team);
   });
+}
+
+function improveCpuCashFloor(team) {
+  const attempted = new Set();
+  while (getCpuCashFloorNeed(team) > 0) {
+    const candidates = (G.freeAgents || []).filter(player => !player.freeAgentRights &&
+      !attempted.has(player.id) && !(G.offerSheets || []).some(sheet =>
+        sheet.status === "PENDING" && sheet.playerId === player.id))
+      .sort((a, b) => b.ovr - a.ovr);
+    let changed = false;
+    for (const player of candidates) {
+      attempted.add(player.id);
+      const replaceable = team.roster.filter(candidate =>
+        candidate.squad === "ACTIVE" && candidate.pos === player.pos && candidate.ovr < player.ovr &&
+        !candidate.pendingContract && !candidate.pendingRelease)
+        .sort((a, b) => a.ovr - b.ovr)[0];
+      if (!replaceable) continue;
+      const dead = getCutDeadCap(replaceable);
+      const maximum = getTeamCapInfo(team).space + getPlayerContractCapHit(replaceable) - dead.totalAccel;
+      const market = getPlayerMarketAav(player);
+      const replacedSalary = replaceable.contract.baseSalary + getContractRosterAndWorkoutBonus(replaceable.contract);
+      const salary = Math.floor(Math.min(maximum, market * 2,
+        Math.max(market, replacedSalary + getCpuCashFloorNeed(team))) * 10 + 1e-8) / 10;
+      if (salary < market || salary <= replacedSalary) continue;
+      team.deadCapCurrent = roundMoney(team.deadCapCurrent + dead.totalAccel);
+      if (dead.guaranteedBase) {
+        recordPlayerCashPayment(team, replaceable, dead.guaranteedBase, "guaranteedBase", G.year + 1,
+          { debitCash: false });
+      }
+      replaceable.previousTeamId = team.id;
+      replaceable.compensatoryEligible = false;
+      replaceable.contract.yearsLeft = 0;
+      recordCompensatorySigning(player, team, salary);
+      discoverChipProspect(player);
+      delete player.undraftedFreeAgent;
+      player.squad = "ACTIVE";
+      player.contract = { yearsLeft: 1, originalYears: 1, baseSalary: salary, proratedBonus: 0 };
+      player.freeAgentAcquisitionYear = G.year + 1;
+      team.roster.splice(team.roster.indexOf(replaceable), 1, player);
+      G.freeAgents = G.freeAgents.filter(candidate => candidate.id !== player.id);
+      G.freeAgents.push(replaceable);
+      G.news.unshift(`${team.city} ${team.name} signed ${player.pos} ${player.name} while addressing its cash spending floor.`);
+      changed = true;
+      break;
+    }
+    if (!changed) break;
+  }
+}
+
+function getCpuCashFloorNeed(team) {
+  if (G.phase !== "OFFSEASON" || G.offseasonStage !== "FREE_AGENCY") return 0;
+  const year = G.year + 1;
+  const window = getCashFloorWindow(team, year);
+  if (window.yearInWindow !== 3 || window.years.length !== 2 ||
+      window.years.some(entry => !entry.complete || entry.paidWeeks.length !== 18)) return 0;
+  const capDollars = window.baseCapDollars + Math.round(G.leagueBaseCap * 1000000);
+  const required = Math.floor((capDollars * 9 + 9) / 10);
+  const projectedSalaries = team.roster.filter(player => player.squad === "ACTIVE" || player.squad === "PS")
+    .reduce((sum, player) => sum + Math.round((player.contract.baseSalary +
+      (player.squad === "ACTIVE" ? getContractRosterAndWorkoutBonus(player.contract) : 0)) * 1000000), 0);
+  const protectedSalaries = (G.freeAgents || []).filter(player =>
+    player.freeAgentRights && player.freeAgentRights.teamId === team.id)
+    .reduce((sum, player) => sum + Math.round(player.freeAgentRights.salary * 1000000), 0);
+  const pendingSalaries = (G.offerSheets || []).filter(sheet =>
+    sheet.status === "PENDING" && sheet.signingTeamId === team.id)
+    .reduce((sum, sheet) => sum + Math.round((sheet.offer.baseSalary +
+      (sheet.offer.rosterBonus || 0) + (sheet.offer.workoutBonus || 0)) * 1000000), 0);
+  return Math.max(0, required - window.spentDollars - projectedSalaries - protectedSalaries - pendingSalaries) / 1000000;
 }
 
 function getEarnedIncentives(player) {
@@ -1189,13 +1547,230 @@ function getEarnedIncentives(player) {
   return round1(earned);
 }
 
+function getRightsSalary(player, type) {
+  const cap = G.pendingSeasonRollover ? G.pendingSeasonRollover.nextLeagueBaseCap : G.leagueBaseCap;
+  const rates = { ERFA: 0, FIRST: 0.025, SECOND: 0.018, ORIGINAL: 0.012, ROFR: 0.01 };
+  if (Object.prototype.hasOwnProperty.call(rates, type)) {
+    return type === "ERFA" ? 0.9 : round1(Math.max(0.9, cap * rates[type]));
+  }
+  if (type !== "FRANCHISE" && type !== "TRANSITION") return null;
+  const count = type === "FRANCHISE" ? 5 : 10;
+  const salaries = G.teams.flatMap(team => team.roster)
+    .filter(candidate => candidate.pos === player.pos && candidate.squad === "ACTIVE")
+    .map(candidate => getPlayerContractCapHit(candidate))
+    .sort((a, b) => b - a).slice(0, count);
+  const average = salaries.length ? salaries.reduce((sum, amount) => sum + amount, 0) / salaries.length : 0.9;
+  const consecutive = player.lastTagYear === G.year ? (player.consecutiveTagCount || 0) + 1 : 1;
+  const multiplier = type === "FRANCHISE" && consecutive >= 3 ? 1.44 : 1.2;
+  return Math.ceil(Math.max(average, multiplier * getPlayerContractCapHit(player)) * 10 - 1e-9) / 10;
+}
+
+function assignFreeAgentRights(team, player, type) {
+  if (G.phase !== "CONTRACT_DECISIONS" || !player || player.squad !== "ACTIVE" ||
+      player.contract.yearsLeft !== 1 || player.pendingContract || player.pendingRelease ||
+      player.freeAgentRights || !team.roster.includes(player)) {
+    return { accepted: false, reason: "Only an unsigned expiring active player can receive a tender or tag." };
+  }
+  const classification = getFreeAgentClassification(player);
+  const allowed = classification === "ERFA" ? ["ERFA"] :
+    classification === "RFA" ? ["FIRST", "SECOND", "ORIGINAL", "ROFR"] : [];
+  const isTag = type === "FRANCHISE" || type === "TRANSITION";
+  if (!isTag && !allowed.includes(type)) return { accepted: false, reason: "This tender does not match the player's accrued seasons." };
+  if (isTag && team.taggedOffseasonYear === G.year + 1) {
+    return { accepted: false, reason: "This team has already used its offseason tag." };
+  }
+  const salary = getRightsSalary(player, type);
+  const capSpace = getProjectedTeamCapSpace(team);
+  if (salary > capSpace) return { accepted: false, reason: "Insufficient projected cap space for this tender or tag." };
+  const compensationRound = type === "FIRST" || type === "FRANCHISE" ? 1 :
+    type === "SECOND" ? 2 : type === "ORIGINAL" && Number.isInteger(player.draftRound) &&
+      player.draftRound >= 1 && player.draftRound <= 7 ? player.draftRound : 0;
+  player.freeAgentRights = {
+    teamId: team.id, year: G.year + 1, type, salary,
+    compensationRound, compensationPicks: type === "FRANCHISE" ? 2 : compensationRound ? 1 : 0
+  };
+  if (isTag) {
+    player.consecutiveTagCount = player.lastTagYear === G.year ? (player.consecutiveTagCount || 0) + 1 : 1;
+    player.lastTagYear = G.year + 1;
+    team.taggedOffseasonYear = G.year + 1;
+  }
+  if (type === "ERFA") {
+    player.pendingVoidAcceleration = round1(getFutureBonusSchedule(player.contract).reduce((sum, amount) => sum + amount, 0));
+    player.pendingContract = { yearsLeft: 1, originalYears: 1, baseSalary: salary,
+      proratedBonus: 0, guaranteedBaseYears: 1 };
+  }
+  if (team.id === G.userTeamId) {
+    G.pendingContractDecisions = G.pendingContractDecisions.filter(id => id !== player.id);
+  }
+  G.news.unshift(`${team.city} ${team.name} assigned a ${type} tender or tag to ${player.pos} ${player.name}.`);
+  return { accepted: true };
+}
+
+function applyUserFreeAgentRights(playerId, type) {
+  const team = G.teams[G.userTeamId];
+  const result = assignFreeAgentRights(team, team.roster.find(player => player.id === playerId), type);
+  if (!result.accepted) { alert(result.reason); return false; }
+  saveGame(); render(); return true;
+}
+
+function applyCpuFreeAgentTenders() {
+  G.teams.filter(team => team.id !== G.userTeamId).forEach(team => {
+    team.roster.filter(player => player.squad === "ACTIVE" && player.contract.yearsLeft === 1 && player.ovr >= 70)
+      .sort((a, b) => b.ovr - a.ovr).forEach(player => {
+        const classification = getFreeAgentClassification(player);
+        const type = classification === "ERFA" ? "ERFA" : classification === "RFA"
+          ? player.ovr >= 85 ? "FIRST" : player.ovr >= 78 ? "SECOND" :
+            player.draftRound ? "ORIGINAL" : "ROFR" : null;
+        if (type) assignFreeAgentRights(team, player, type);
+      });
+  });
+}
+
+function ensureDraftAssetsForYear(year) {
+  G.teams.forEach(team => { if (!Array.isArray(team.draftPicks)) team.draftPicks = []; });
+  if (G.teams.some(team => team.draftPicks.some(pick => pick.year === year && !pick.isCompensatory)) ||
+      (G.draftPicks || []).some(pick => pick.year === year && !pick.isCompensatory)) return;
+  for (let round = 1; round <= 7; round++) {
+    G.teams.forEach(originalTeam => {
+      originalTeam.draftPicks.push({
+        year, round, pick: originalTeam.id + 1, originalTeamId: originalTeam.id,
+        origTeamId: originalTeam.id, currentTeamId: originalTeam.id, teamId: originalTeam.id
+      });
+    });
+  }
+}
+
+function getCompensationAssets(team, rights) {
+  if (!rights.compensationPicks) return [];
+  const years = Array.from({ length: rights.compensationPicks }, (_, index) => rights.year + index);
+  const reserved = new Set((G.offerSheets || []).filter(sheet => sheet.status === "PENDING")
+    .flatMap(sheet => (sheet.compensation || []).map(pick => `${pick.year}:${pick.round}:${pick.originalTeamId}`)));
+  const assets = years.map(year => {
+    if (reserved.has(`${year}:${rights.compensationRound}:${team.id}`)) return null;
+    const knownYear = G.teams.some(candidate => (candidate.draftPicks || [])
+      .some(pick => pick.year === year && !pick.isCompensatory)) ||
+      (G.draftPicks || []).some(pick => pick.year === year && !pick.isCompensatory);
+    if (!knownYear) return { year, round: rights.compensationRound, originalTeamId: team.id };
+    const owned = (team.draftPicks || []).find(pick => !pick.isCompensatory &&
+      pick.year === year && pick.round === rights.compensationRound &&
+      (Number.isInteger(pick.originalTeamId) ? pick.originalTeamId : pick.origTeamId) === team.id &&
+      getDraftPickOwner(pick) === team.id);
+    return owned ? { year, round: rights.compensationRound, originalTeamId: team.id } : null;
+  });
+  if (!assets.every(Boolean)) return null;
+  years.forEach(ensureDraftAssetsForYear);
+  return assets;
+}
+
+function submitProtectedOffer(team, player, offer, capHit) {
+  if (G.phase !== "OFFSEASON" || G.offseasonStage !== "FREE_AGENCY" || !player ||
+      !player.freeAgentRights || player.freeAgentRights.teamId === team.id) {
+    return { accepted: false, reason: "This player is not available for a protected offer sheet." };
+  }
+  const evaluation = evaluateFreeAgentOffer(player, team, offer);
+  if (!evaluation.accepted) return evaluation;
+  capHit = evaluation.capHit;
+  const rights = player.freeAgentRights;
+  const compensation = getCompensationAssets(team, rights);
+  if (!compensation) return { accepted: false, reason: "The required original draft pick compensation is unavailable." };
+  if (!Array.isArray(G.offerSheets)) G.offerSheets = [];
+  const sheet = {
+    id: `sheet_${G.year}_${player.id}`, year: rights.year, playerId: player.id,
+    signingTeamId: team.id, originalTeamId: rights.teamId, rightsType: rights.type,
+    compensation, offer: { ...offer }, capHit, status: "PENDING"
+  };
+  G.offerSheets.push(sheet);
+  G.news.unshift(`${team.city} ${team.name} submitted an offer sheet for ${player.pos} ${player.name}.`);
+  const original = G.teams[rights.teamId];
+  if (original.id !== G.userTeamId) {
+    const match = getTeamCapInfo(original).space + rights.salary >= capHit &&
+      original.cash >= offer.signingBonus &&
+      offer.baseSalary + (offer.rosterBonus || 0) + (offer.workoutBonus || 0) +
+        offer.signingBonus / offer.years <= getPlayerMarketAav(player) * 1.15;
+    const result = resolveProtectedOffer(sheet.id, match);
+    if (!result.accepted) return result;
+  }
+  saveGame(); render();
+  return { accepted: true, reason: sheet.status === "PENDING" ? "The offer sheet is awaiting a match decision." : "The offer sheet was resolved." };
+}
+
+function resolveProtectedOffer(sheetId, match) {
+  if (typeof match !== "boolean") return { accepted: false, reason: "Select match or decline." };
+  const sheet = (G.offerSheets || []).find(candidate => candidate.id === sheetId && candidate.status === "PENDING");
+  if (!sheet) return { accepted: false, reason: "This offer sheet is no longer pending." };
+  const player = G.freeAgents.find(candidate => candidate.id === sheet.playerId);
+  const original = G.teams[sheet.originalTeamId];
+  const signing = G.teams[sheet.signingTeamId];
+  if (!player || !player.freeAgentRights || player.freeAgentRights.teamId !== original.id) {
+    return { accepted: false, reason: "The player's rights are no longer available." };
+  }
+  const recipient = match ? original : signing;
+  const availableCap = match
+    ? getTeamCapInfo(original).space + player.freeAgentRights.salary
+    : getTeamCapInfo(signing).space + sheet.capHit;
+  if (availableCap < sheet.capHit || recipient.cash < sheet.offer.signingBonus) {
+    return { accepted: false, reason: "The signing team lacks the cap space or cash required by the offer." };
+  }
+  if (recipient.roster.filter(candidate => candidate.squad === "ACTIVE").length +
+      getReservedRosterSlots(recipient, player.id, sheet.id) >= 53) {
+    return { accepted: false, reason: "The signing team needs an active roster spot." };
+  }
+  const assets = sheet.compensation.map(asset => signing.draftPicks.find(pick =>
+    !pick.isCompensatory && pick.year === asset.year && pick.round === asset.round &&
+    (Number.isInteger(pick.originalTeamId) ? pick.originalTeamId : pick.origTeamId) === asset.originalTeamId &&
+    getDraftPickOwner(pick) === signing.id));
+  if (!match && assets.some(asset => !asset)) {
+    return { accepted: false, reason: "The required draft pick compensation is no longer available." };
+  }
+  if (!match) {
+    assets.forEach(asset => {
+      signing.draftPicks.splice(signing.draftPicks.indexOf(asset), 1);
+      asset.currentTeamId = original.id;
+      asset.teamId = original.id;
+      original.draftPicks.push(asset);
+    });
+  }
+  const schedule = getOfferBonusSchedule(player, sheet.offer, false);
+  const contract = {
+    yearsLeft: sheet.offer.years, originalYears: sheet.offer.years,
+    baseSalary: round1(sheet.offer.baseSalary), rosterBonus: round1(sheet.offer.rosterBonus || 0),
+    workoutBonus: round1(sheet.offer.workoutBonus || 0), proratedBonus: schedule[0],
+    bonusProrationSchedule: schedule, voidYears: sheet.offer.voidYears || 0,
+    autoRestructureClause: false, rollingGuarantee: Boolean(sheet.offer.rollingGuarantee),
+    guaranteedBaseYears: sheet.offer.rollingGuarantee ? Math.min(2, sheet.offer.years) : 0,
+    incentives: { playingTime: round1(sheet.offer.playingTimeBonus), milestone: round1(sheet.offer.milestoneBonus) }
+  };
+  sheet.status = match ? "MATCHED" : "DECLINED";
+  recordPlayerCashPayment(recipient, player, sheet.offer.signingBonus, "signingBonus", sheet.year);
+  player.contract = contract;
+  player.squad = "ACTIVE";
+  player.freeAgentAcquisitionYear = sheet.year;
+  player.compensatoryEligible = false;
+  delete player.freeAgentRights;
+  G.freeAgents = G.freeAgents.filter(candidate => candidate.id !== player.id);
+  recipient.roster.push(player);
+  G.news.unshift(`${original.city} ${original.name} ${match ? "matched" : "declined"} the offer sheet for ${player.pos} ${player.name}.`);
+  return { accepted: true };
+}
+
+function resolveUserOfferSheet(sheetId, match) {
+  const sheet = (G.offerSheets || []).find(candidate => candidate.id === sheetId);
+  if (!sheet || sheet.originalTeamId !== G.userTeamId) return false;
+  const result = resolveProtectedOffer(sheetId, match);
+  if (!result.accepted) { alert(result.reason); return false; }
+  closeModal(); saveGame(); render(); showNextUserOfferSheet(); return true;
+}
+
 function beginContractDecisions() {
   const revGrowth = 1 + (rand(50, 90) / 1000);
   const rolloverCaps = {};
   G.teams.forEach(team => {
-    team.roster.forEach(player => addCurrentSeasonToCareer(player, G.year));
+    team.roster.forEach(player => {
+      addCurrentSeasonToCareer(player, G.year);
+      recordAccruedSeason(player, G.year);
+    });
     const earnedIncentives = team.roster.reduce((total, player) => total + getEarnedIncentives(player), 0);
-    rolloverCaps[team.id] = round1(Math.max(0, getTeamCapInfo(team).space - earnedIncentives));
+    rolloverCaps[team.id] = roundMoney(Math.max(0, getTeamCapInfo(team).space - earnedIncentives));
   });
   G.pendingSeasonRollover = {
     revGrowth,
@@ -1209,6 +1784,7 @@ function beginContractDecisions() {
   G.phase = "CONTRACT_DECISIONS";
   G.offseasonStage = "RESIGNING";
   G.week = 23;
+  applyCpuFreeAgentTenders();
   if (!G.draftClass.length || G.draftClass[0].draftYear !== G.year + 1) {
     G.draftClass = genDraftClass(G.year + 1);
     initializeScoutingReports();
@@ -1236,14 +1812,9 @@ function initializeDraftOrder() {
   const picks = [];
   const compensatoryAwards = getCompensatoryPickAwards(G.draftYear);
   const compPicksByRound = new Map();
-  const compRoundSlots = [7, 7, 6, 6, 6];
-  let compIndex = 0;
-  for (let roundOffset = 0; roundOffset < compRoundSlots.length; roundOffset++) {
-    const roundAwards = [];
-    for (let slot = 0; slot < compRoundSlots[roundOffset] && compIndex < compensatoryAwards.length; slot++) {
-      roundAwards.push({ teamId: compensatoryAwards[compIndex++], pick: 33 + slot });
-    }
-    compPicksByRound.set(roundOffset + 3, roundAwards);
+  for (let round = 3; round <= 7; round++) {
+    compPicksByRound.set(round, compensatoryAwards.filter(award => award.round === round)
+      .map((award, index) => ({ teamId: award.teamId, pick: 33 + index })));
   }
   for (let round = 1; round <= 7; round++) {
     order.forEach((team, index) => {
@@ -1391,33 +1962,56 @@ function refreshTeamDraftPickAssets(year) {
   });
 }
 
-function getCompensatoryPickAwards(draftYear) {
-  const signedPlayers = G.teams.flatMap(team =>
-    team.roster.map(player => ({ player, currentTeamId: team.id })));
-  const awards = [];
-  G.teams.forEach(team => {
-    const qualifies = entry => entry.player.ovr >= 70 &&
-      entry.player.freeAgentAcquisitionYear === draftYear;
-    const losses = signedPlayers.filter(entry =>
-      qualifies(entry) && entry.player.previousTeamId === team.id &&
-      entry.currentTeamId !== team.id);
-    const gains = signedPlayers.filter(entry =>
-      qualifies(entry) && entry.currentTeamId === team.id &&
-      Number.isInteger(entry.player.previousTeamId) && entry.player.previousTeamId !== team.id);
-    const netLosses = Math.min(4, Math.max(0, losses.length - gains.length));
-    const orderedLosses = losses.sort((a, b) => b.player.ovr - a.player.ovr);
-    for (let index = 0; index < netLosses; index++) {
-      awards.push({
-        teamId: team.id,
-        value: orderedLosses[index] ? orderedLosses[index].player.ovr : 0,
-        netLosses
-      });
-    }
+function recordCompensatorySigning(player, team, apy) {
+  if (G.phase !== "OFFSEASON" || G.offseasonStage !== "FREE_AGENCY" ||
+      player.compensatoryEligible !== true || player.freeAgentRights ||
+      player.compensatoryEligibleYear !== G.year + 1 ||
+      !Number.isInteger(player.previousTeamId) || player.previousTeamId === team.id) return;
+  if (!Array.isArray(G.compensatoryTransactions)) G.compensatoryTransactions = [];
+  const year = G.year + 1;
+  if (G.compensatoryTransactions.some(entry => entry.year === year && entry.playerId === player.id)) return;
+  const snapShare = Number.isFinite(player.snapShare) ? Math.max(0, Math.min(1, player.snapShare)) : 0;
+  const honors = Array.isArray(player.honors) ? player.honors : [];
+  const multiplier = 1 + snapShare * 0.1 +
+    (honors.includes("All-League") ? 0.05 : honors.includes("All-Star") ? 0.025 : 0);
+  const score = apy * multiplier;
+  const ratio = score / G.leagueBaseCap;
+  const round = ratio >= 0.06 ? 3 : ratio >= 0.04 ? 4 : ratio >= 0.025 ? 5 :
+    ratio >= 0.015 ? 6 : 7;
+  G.compensatoryTransactions.push({
+    year, playerId: player.id, playerName: player.name, fromTeamId: player.previousTeamId,
+    toTeamId: team.id, apy, score, round
   });
-  return awards.sort((a, b) =>
-    b.netLosses - a.netLosses || b.value - a.value || a.teamId - b.teamId)
-    .slice(0, 32)
-    .map(award => award.teamId);
+}
+
+function getCompensatoryPickTracker(draftYear) {
+  const transactions = (G.compensatoryTransactions || []).filter(entry => entry.year === draftYear);
+  const teams = G.teams.map(team => {
+    const losses = transactions.filter(entry => entry.fromTeamId === team.id);
+    const gains = transactions.filter(entry => entry.toTeamId === team.id)
+      .sort((a, b) => b.round - a.round || a.score - b.score);
+    const remaining = losses.slice();
+    const cancellations = [];
+    gains.forEach(gain => {
+      const eligible = remaining.filter(loss => gain.round <= loss.round)
+        .sort((a, b) => b.round - a.round || a.score - b.score);
+      if (!eligible.length) return;
+      const loss = eligible[0];
+      remaining.splice(remaining.indexOf(loss), 1);
+      cancellations.push({ gain, loss });
+    });
+    return { teamId: team.id, losses, gains, cancellations,
+      uncancelled: remaining.sort((a, b) => b.score - a.score).slice(0, 4) };
+  });
+  const awards = teams.flatMap(team => team.uncancelled.map(loss => ({
+    teamId: team.teamId, round: loss.round, score: loss.score, playerId: loss.playerId
+  }))).sort((a, b) => b.score - a.score || a.teamId - b.teamId ||
+    String(a.playerId).localeCompare(String(b.playerId))).slice(0, 32);
+  return { teams, awards };
+}
+
+function getCompensatoryPickAwards(draftYear) {
+  return getCompensatoryPickTracker(draftYear).awards;
 }
 
 function getRookieContract(overallPick, round) {
@@ -1477,6 +2071,8 @@ function recordDraftSelection(team, pick, prospect) {
   discoverChipProspect(prospect);
   prospect.squad = "ROOKIE";
   prospect.contract = getRookieContract(pick.overall, pick.round);
+  recordPlayerCashPayment(team, prospect, prospect.contract.proratedBonus * prospect.contract.originalYears,
+    "signingBonus", pick.year, { debitCash: false });
   prospect.draftedBy = team.id;
   prospect.draftRound = pick.round;
   prospect.draftPick = pick.pick;
@@ -1690,6 +2286,7 @@ function advanceOffseasonStage() {
     G.phase = "OFFSEASON";
     G.offseasonStage = "FREE_AGENCY";
     processSeasonRolloverAndCap();
+    G.teams.filter(team => team.id !== G.userTeamId).forEach(applyAutomaticRestructures);
     signAiFreeAgents();
     G.news.unshift(`${G.year + 1} league year begins. Unsigned expiring contracts have entered free agency.`);
   } else if (G.phase === "OFFSEASON" && G.offseasonStage === "FREE_AGENCY") {
@@ -1697,6 +2294,11 @@ function advanceOffseasonStage() {
       alert("Resolve your GM job offer in the GM Office before the draft.");
       return false;
     }
+    if ((G.offerSheets || []).some(sheet => sheet.status === "PENDING")) {
+      alert("Resolve all pending offer sheets before the draft.");
+      return false;
+    }
+    if (!finalizeUnsignedRights()) return false;
     G.offseasonStage = "DRAFT";
     initializeDraftOrder();
     G.news.unshift(`${G.year + 1} League Draft weekend begins.`);
@@ -1721,6 +2323,31 @@ function advanceOffseasonStage() {
   }
   saveGame();
   render();
+  if (G.phase === "OFFSEASON" && G.offseasonStage === "FREE_AGENCY") showNextUserOfferSheet();
+  return true;
+}
+
+function finalizeUnsignedRights() {
+  if ((G.offerSheets || []).some(sheet => sheet.status === "PENDING")) return false;
+  const protectedPlayers = (G.freeAgents || []).filter(player => player.freeAgentRights);
+  const overfull = G.teams.find(team => team.roster.filter(player => player.squad === "ACTIVE").length +
+    protectedPlayers.filter(player => player.freeAgentRights.teamId === team.id).length > 53);
+  if (overfull) {
+    alert(`${overfull.city} needs an active roster spot for its tendered or tagged players.`);
+    return false;
+  }
+  protectedPlayers.forEach(player => {
+    const rights = player.freeAgentRights;
+    const team = G.teams[rights.teamId];
+    player.contract = { yearsLeft: 1, originalYears: 1, baseSalary: rights.salary,
+      proratedBonus: 0, guaranteedBaseYears: 1 };
+    player.squad = "ACTIVE";
+    player.compensatoryEligible = false;
+    delete player.freeAgentRights;
+    team.roster.push(player);
+    G.freeAgents = G.freeAgents.filter(candidate => candidate.id !== player.id);
+    G.news.unshift(`${team.city} ${team.name} retained ${player.pos} ${player.name} on the tender or tag.`);
+  });
   return true;
 }
 
@@ -1765,6 +2392,7 @@ function processSeasonRolloverAndCap() {
     .filter(player => Array.isArray(player.traits) && player.traits.includes("Mentor"))
     .map(player => player.pos))]));
   const pendingRollover = G.pendingSeasonRollover;
+  const endingBaseCap = G.leagueBaseCap;
   const revGrowth = pendingRollover ? pendingRollover.revGrowth : 1 + (rand(50, 90) / 1000);
   G.leagueRevenueIndex = round1(G.leagueRevenueIndex * revGrowth);
   G.leagueBaseCap = pendingRollover
@@ -1782,16 +2410,21 @@ function processSeasonRolloverAndCap() {
   });
 
   G.teams.forEach(t => {
-    t.roster.forEach(player => addCurrentSeasonToCareer(player, G.year));
+    t.roster.forEach(player => {
+      addCurrentSeasonToCareer(player, G.year);
+      recordAccruedSeason(player, G.year);
+    });
     const earnedIncentives = round1(t.roster.reduce((total, player) => total + getEarnedIncentives(player), 0));
-    t.deadCapCurrent = round1(t.deadCapCurrent + earnedIncentives);
-    t.cash = round1(t.cash - earnedIncentives);
+    t.deadCapCurrent = roundMoney(t.deadCapCurrent + earnedIncentives);
+    t.roster.forEach(player => recordPlayerCashPayment(t, player, getEarnedIncentives(player), "incentive", G.year));
     const capInfo = getTeamCapInfo(t);
-    t.rolloverCap = pendingRollover
+    const rollover = pendingRollover
       ? pendingRollover.rolloverCaps[t.id] || 0
-      : Math.max(0, round1(capInfo.space));
+      : Math.max(0, roundMoney(capInfo.space - (G.leagueBaseCap - endingBaseCap)));
+    t.rolloverCap = assessCashFloor(t, G.year, rollover);
     t.deadCapCurrent = t.deadCapNext;
     t.deadCapNext = 0;
+    t.postJune1CutsRemaining = 2;
 
     const staffCost = getAnnualStaffCost(t.staff);
     t.cash = round1(t.cash - staffCost - t.owner.staffAdvance);
@@ -1800,15 +2433,52 @@ function processSeasonRolloverAndCap() {
     t.roster = t.roster.filter(p => {
       p.age += 1;
       if (p.pendingContract) {
+        t.deadCapCurrent = roundMoney(t.deadCapCurrent + (p.pendingVoidAcceleration || 0));
+        delete p.pendingVoidAcceleration;
         p.contract = p.pendingContract;
         delete p.pendingContract;
+        if (p.freeAgentRights && p.freeAgentRights.type === "ERFA") delete p.freeAgentRights;
       } else {
         p.contract.yearsLeft -= 1;
+        if (Array.isArray(p.contract.guaranteedBaseSchedule)) p.contract.guaranteedBaseSchedule.shift();
+        if (!p.contract.rollingGuarantee && p.contract.guaranteedBaseYears) {
+          p.contract.guaranteedBaseYears = Math.max(0, p.contract.guaranteedBaseYears - 1);
+        }
+        if (Number.isFinite(p.contract.baseSalaryAfterRestructure)) {
+          p.contract.baseSalary = p.contract.baseSalaryAfterRestructure;
+          delete p.contract.baseSalaryAfterRestructure;
+          delete p.contract.payrollBaseSalary;
+        }
+        if (Number.isFinite(p.contract.baseSalaryAfterTrade)) {
+          p.contract.baseSalary = p.contract.baseSalaryAfterTrade;
+          delete p.contract.baseSalaryAfterTrade;
+          delete p.contract.payrollBaseSalary;
+        }
+        if (Array.isArray(p.contract.bonusProrationSchedule)) {
+          p.contract.bonusProrationSchedule.shift();
+          p.contract.proratedBonus = p.contract.bonusProrationSchedule[0] || 0;
+        }
+      }
+      p.restructuredThisYear = false;
+      if (Number.isFinite(p.contract.rosterBonusAfterRestructure)) {
+        p.contract.rosterBonus = p.contract.rosterBonusAfterRestructure;
+        delete p.contract.rosterBonusAfterRestructure;
+      }
+      if (Number.isFinite(p.contract.rosterBonusAfterTrade)) {
+        p.contract.rosterBonus = p.contract.rosterBonusAfterTrade;
+        delete p.contract.rosterBonusAfterTrade;
+      }
+      if (Number.isFinite(p.contract.workoutBonusAfterTrade)) {
+        p.contract.workoutBonus = p.contract.workoutBonusAfterTrade;
+        delete p.contract.workoutBonusAfterTrade;
+      }
+      if (p.contract.rollingGuarantee) {
+        p.contract.guaranteedBaseYears = Math.min(2, Math.max(0, p.contract.yearsLeft));
       }
       if (Number.isFinite(p.contract.guaranteedAmount) && p.contract.guaranteePercentage) {
         const annualGuarantee = (p.contract.baseSalary + p.contract.proratedBonus) *
           p.contract.guaranteePercentage;
-        p.contract.guaranteedAmount = round1(Math.max(0,
+        p.contract.guaranteedAmount = roundMoney(Math.max(0,
           p.contract.guaranteedAmount - annualGuarantee));
       }
       const entry = runPlayerProgression(p, t, G.year, topPerformers, Math.random,
@@ -1816,15 +2486,20 @@ function processSeasonRolloverAndCap() {
       report.players.push(entry);
       if (entry.retired) {
         report.retirements.push(entry);
-        t.deadCapCurrent = round1(t.deadCapCurrent + p.contract.proratedBonus * p.contract.yearsLeft);
+        t.deadCapCurrent = roundMoney(t.deadCapCurrent + getRemainingProratedBonus(p.contract));
         return false;
       }
-      if (p.pendingRelease) {
+      const released = Boolean(p.pendingRelease);
+      if (released) {
         delete p.pendingRelease;
         p.contract.yearsLeft = 0;
       }
       if (p.contract.yearsLeft > 0) return true;
+      t.deadCapCurrent = roundMoney(t.deadCapCurrent + getRemainingProratedBonus(p.contract));
       p.previousTeamId = t.id;
+      p.compensatoryEligible = !released && !p.freeAgentRights &&
+        getFreeAgentClassification(p) === "UFA";
+      p.compensatoryEligibleYear = p.compensatoryEligible ? G.year + 1 : null;
       G.freeAgents.push(p);
       return false;
     });
@@ -1860,31 +2535,286 @@ function processSeasonRolloverAndCap() {
 function cutPlayer(playerId, postJune1 = false) {
   const team = G.teams[G.userTeamId];
   const idx = team.roster.findIndex(p => p.id === playerId);
-  if (idx === -1) return;
+  if (idx === -1) return false;
   const p = team.roster[idx];
+  if (postJune1 && (p.squad !== "ACTIVE" ||
+      (p.contract.yearsLeft <= 1 && !(p.contract.voidYears > 0)))) {
+    alert("A Post-June 1 designation requires an active player with multiple contract years remaining.");
+    return false;
+  }
+  if (postJune1 && getPostJune1CutsRemaining(team) === 0) {
+    alert("This team has already used both Post-June 1 designations this league year.");
+    return false;
+  }
   const dead = getCutDeadCap(p);
 
   if (p.squad !== "PS") {
-    if (postJune1 && p.contract.yearsLeft > 1) {
-      team.deadCapCurrent = round1(team.deadCapCurrent + dead.postJuneNow);
-      team.deadCapNext = round1(team.deadCapNext + dead.postJuneNext);
+    if (postJune1) {
+      team.deadCapCurrent = roundMoney(team.deadCapCurrent + dead.postJuneNow);
+      team.deadCapNext = roundMoney(team.deadCapNext + dead.postJuneNext);
+      team.postJune1CutsRemaining = getPostJune1CutsRemaining(team) - 1;
     } else {
-      team.deadCapCurrent = round1(team.deadCapCurrent + dead.totalAccel);
+      team.deadCapCurrent = roundMoney(team.deadCapCurrent + dead.totalAccel);
+    }
+    if (dead.guaranteedBase) {
+      const year = getCurrentPlayerPaymentYear();
+      const paid = (team.playerCashPayments || []).filter(payment =>
+        payment.year === year && payment.playerId === p.id && payment.category === "baseSalary")
+        .reduce((sum, payment) => sum + payment.amountDollars, 0) / 1000000;
+      const remaining = Math.max(0, dead.guaranteedBase - Math.min(paid, p.contract.baseSalary));
+      recordPlayerCashPayment(team, p, remaining, "guaranteedBase", year, { debitCash: false });
     }
   }
   team.roster.splice(idx, 1);
+  refreshPendingRollover(team);
   closeModal(); saveGame(); render();
+  return true;
 }
 
-function restructureContract(playerId) {
+function getPlayerTradeValue(player, team) {
+  const count = team.roster.filter(candidate =>
+    candidate.squad === "ACTIVE" && candidate.pos === player.pos).length;
+  const need = Math.max(0, (POS_TARGETS[player.pos] || 0) - count);
+  const potential = Number.isFinite(player.pot) ? player.pot : player.ovr;
+  return player.ovr * 2 + Math.max(0, potential - player.ovr) * 0.4 -
+    Math.max(0, player.age - 27) * 1.5 -
+    (player.contract.baseSalary + getContractRosterAndWorkoutBonus(player.contract)) * 0.5 + need * 3;
+}
+
+function getPlayerTradePickKey(pick) {
+  const original = Number.isInteger(pick.originalTeamId) ? pick.originalTeamId : pick.origTeamId;
+  return `${pick.year}:${pick.round}:${original}:${pick.isCompensatory ? pick.pick : 0}`;
+}
+
+function isAvailablePlayerTradePick(team, pick) {
+  if (!pick || !(team.draftPicks || []).includes(pick) || getDraftPickOwner(pick) !== team.id ||
+      !Number.isInteger(pick.year) || pick.year < getCurrentPlayerPaymentYear() ||
+      !Number.isInteger(pick.round) || pick.round < 1 || pick.round > 7 ||
+      !Number.isInteger(pick.originalTeamId) || !G.teams[pick.originalTeamId] ||
+      !Number.isInteger(pick.pick) || pick.pick < 1 ||
+      (pick.isCompensatory ? pick.round < 3 || pick.pick < 33 : pick.pick > 32)) return false;
+  const key = getPlayerTradePickKey(pick);
+  const current = (G.draftPicks || []).find(candidate => getPlayerTradePickKey(candidate) === key);
+  if (current && (getDraftPickOwner(current) !== team.id || current.playerId)) return false;
+  return !(G.offerSheets || []).some(sheet => sheet.status === "PENDING" &&
+    (sheet.compensation || []).some(asset => !pick.isCompensatory &&
+      asset.year === pick.year && asset.round === pick.round && asset.originalTeamId === pick.originalTeamId));
+}
+
+function getPlayerTradePickValue(pick) {
+  if (!pick) return 0;
+  const overall = Number.isInteger(pick.overall) ? pick.overall : (pick.round - 1) * 32 + pick.pick;
+  return getDraftPickTradeValue(overall) / 8 *
+    Math.pow(0.85, Math.max(0, pick.year - getCurrentPlayerPaymentYear()));
+}
+
+function transferPlayerTradePick(from, to, pick) {
+  if (!pick) return;
+  from.draftPicks.splice(from.draftPicks.indexOf(pick), 1);
+  pick.currentTeamId = to.id;
+  pick.teamId = to.id;
+  to.draftPicks.push(pick);
+  const current = (G.draftPicks || []).find(candidate =>
+    getPlayerTradePickKey(candidate) === getPlayerTradePickKey(pick));
+  if (current) { current.currentTeamId = to.id; current.teamId = to.id; }
+}
+
+function tradePlayers(team, player, partner, incoming, postJune1 = false, outgoingPick = null, incomingPick = null) {
+  if (!["REGULAR", "OFFSEASON"].includes(G.phase)) {
+    return { accepted: false, reason: "Player trades are unavailable during this phase." };
+  }
+  if (!team || !partner || team.id === partner.id || !player || !incoming ||
+      !team.roster.includes(player) || !partner.roster.includes(incoming) ||
+      player.squad !== "ACTIVE" || incoming.squad !== "ACTIVE" ||
+      player.pendingContract || incoming.pendingContract || player.pendingRelease || incoming.pendingRelease) {
+    return { accepted: false, reason: "Both trade assets must be available active-roster players." };
+  }
+  if (typeof postJune1 !== "boolean") return { accepted: false, reason: "Select a valid trade designation." };
+  if ((outgoingPick && !isAvailablePlayerTradePick(team, outgoingPick)) ||
+      (incomingPick && !isAvailablePlayerTradePick(partner, incomingPick))) {
+    return { accepted: false, reason: "A draft pick is unavailable, selected, or reserved for another offer." };
+  }
+  if ([team, partner].some(candidate => candidate.roster.filter(p => p.squad === "ACTIVE").length +
+      getReservedRosterSlots(candidate) > 53)) {
+    return { accepted: false, reason: "Both teams must have room for their active rosters and reserved players." };
+  }
+  if (postJune1 && (getPostJune1CutsRemaining(team) === 0 ||
+      (player.contract.yearsLeft <= 1 && !(player.contract.voidYears > 0)))) {
+    return { accepted: false, reason: "A Post-June 1 trade requires a remaining designation and future contract years." };
+  }
+  const bonus = getRemainingProratedBonus(player.contract);
+  const partnerBonus = getRemainingProratedBonus(incoming.contract);
+  const year = getCurrentPlayerPaymentYear();
+  const paidBonus = contract =>
+    (contract.rosterBonusPaidYear === year ? contract.rosterBonus || 0 : 0) +
+    (contract.workoutBonusPaidYear === year ? contract.workoutBonus || 0 : 0);
+  const paid = paidBonus(player.contract), partnerPaid = paidBonus(incoming.contract);
+  const paidBase = Math.min(player.contract.baseSalary, getPaidPlayerBaseSalary(player, team));
+  const partnerPaidBase = Math.min(incoming.contract.baseSalary, getPaidPlayerBaseSalary(incoming, partner));
+  const currentProration = postJune1 ? player.contract.proratedBonus : bonus;
+  const currentDead = currentProration + paid + paidBase;
+  const futureDead = postJune1 ? round1(bonus - currentProration) : 0;
+  const teamSpace = getTeamCapInfo(team).space + getPlayerContractCapHit(player) -
+    currentDead - incoming.contract.baseSalary + partnerPaidBase -
+    getContractRosterAndWorkoutBonus(incoming.contract) + partnerPaid;
+  const partnerSpace = getTeamCapInfo(partner).space + getPlayerContractCapHit(incoming) -
+    partnerBonus - partnerPaid - partnerPaidBase - player.contract.baseSalary + paidBase -
+    getContractRosterAndWorkoutBonus(player.contract) + paid;
+  if (teamSpace < -0.000001 || partnerSpace < -0.000001) {
+    return { accepted: false, reason: "Both teams must remain under the salary cap after the trade." };
+  }
+  if (getPlayerTradeValue(player, partner) + getPlayerTradePickValue(outgoingPick) <
+      (getPlayerTradeValue(incoming, partner) + getPlayerTradePickValue(incomingPick)) * 0.9) {
+    return { accepted: false, reason: "The other team declined the trade based on player value, needs, and salary." };
+  }
+  const removeTransferredBonus = (contract, remainingBonus, paidBaseSalary) => {
+    if (Number.isFinite(contract.guaranteedAmount)) {
+      const guaranteedBase = Math.max(0, contract.guaranteedAmount - remainingBonus);
+      contract.guaranteedAmount = roundMoney(Math.max(0, guaranteedBase -
+        Math.min(paidBaseSalary, contract.baseSalary, guaranteedBase)));
+    }
+    if (Array.isArray(contract.guaranteedBaseSchedule) && contract.guaranteedBaseSchedule.length) {
+      contract.guaranteedBaseSchedule[0] = roundMoney(Math.max(0,
+        contract.guaranteedBaseSchedule[0] - paidBaseSalary));
+    }
+    if (paidBaseSalary) {
+      const futureBase = Number.isFinite(contract.baseSalaryAfterRestructure) ? contract.baseSalaryAfterRestructure :
+        Number.isFinite(contract.baseSalaryAfterTrade) ? contract.baseSalaryAfterTrade : contract.baseSalary;
+      if (!Number.isFinite(contract.payrollBaseSalary)) contract.payrollBaseSalary = contract.baseSalary;
+      contract.baseSalaryAfterTrade = futureBase;
+      contract.baseSalary = roundMoney(contract.baseSalary - paidBaseSalary);
+    }
+    contract.proratedBonus = 0;
+    if (Array.isArray(contract.bonusProrationSchedule)) {
+      contract.bonusProrationSchedule = contract.bonusProrationSchedule.map(() => 0);
+    }
+    ["rosterBonus", "workoutBonus"].forEach(category => {
+      if (contract[`${category}PaidYear`] !== year) return;
+      contract[`${category}AfterTrade`] = contract[category] || 0;
+      contract[category] = 0;
+      delete contract[`${category}PaidYear`];
+    });
+  };
+  team.deadCapCurrent = roundMoney(team.deadCapCurrent + currentDead);
+  team.deadCapNext = roundMoney(team.deadCapNext + futureDead);
+  partner.deadCapCurrent = roundMoney(partner.deadCapCurrent + partnerBonus + partnerPaid + partnerPaidBase);
+  if (postJune1) team.postJune1CutsRemaining = getPostJune1CutsRemaining(team) - 1;
+  removeTransferredBonus(player.contract, bonus, paidBase);
+  removeTransferredBonus(incoming.contract, partnerBonus, partnerPaidBase);
+  team.roster.splice(team.roster.indexOf(player), 1, incoming);
+  partner.roster.splice(partner.roster.indexOf(incoming), 1, player);
+  transferPlayerTradePick(team, partner, outgoingPick);
+  transferPlayerTradePick(partner, team, incomingPick);
+  if (!Array.isArray(G.playerTradeHistory)) G.playerTradeHistory = [];
+  G.playerTradeHistory.push({ year: getCurrentPlayerPaymentYear(), teamId: team.id,
+    partnerId: partner.id, playerId: player.id, incomingPlayerId: incoming.id, postJune1,
+    outgoingPick: outgoingPick ? getPlayerTradePickKey(outgoingPick) : null,
+    incomingPick: incomingPick ? getPlayerTradePickKey(incomingPick) : null });
+  G.news.unshift(`${team.city} ${team.name} traded ${player.pos} ${player.name} to ${partner.city} ${partner.name} for ${incoming.pos} ${incoming.name}.`);
+  return { accepted: true };
+}
+
+function getRestructureTerms(player, team, additionalVoidYears = 0) {
+  if (!player || player.squad !== "ACTIVE" || player.contract.yearsLeft < 1) {
+    return { reason: "Restructures require an active player with a current contract." };
+  }
+  const existingVoidYears = player.contract.voidYears || 0;
+  if (!Number.isInteger(additionalVoidYears) || additionalVoidYears < 0 ||
+      additionalVoidYears > 4 || existingVoidYears + additionalVoidYears > 4) {
+    return { reason: "A contract may have at most four void years." };
+  }
+  if (player.contract.yearsLeft + existingVoidYears + additionalVoidYears < 2) {
+    return { reason: "Restructures require at least two active or void contract years." };
+  }
+  if (player.restructuredThisYear) return { reason: "This player has already been restructured this league year." };
+  const minimum = Math.max(0.9, round1(1.1 - (team.id === G.userTeamId ? getGmModifier("restructure") : 0)));
+  const season = (team.cashFloorYears || []).find(entry => entry.year === getCurrentPlayerPaymentYear());
+  const remainingWeeks = season && G.phase !== "OFFSEASON"
+    ? G.phase === "REGULAR" ? Math.max(0, 19 - G.week) : 0 : 18;
+  const annualBase = Number.isFinite(player.contract.payrollBaseSalary)
+    ? player.contract.payrollBaseSalary : player.contract.baseSalary;
+  const unpaidBase = Math.max(0, player.contract.baseSalary - getPaidPlayerBaseSalary(player, team));
+  const baseConvertible = Math.max(0, Math.floor(Math.min(unpaidBase,
+    (annualBase - minimum) * remainingWeeks / 18) * 10 + 1e-8) / 10);
+  const rosterConvertible = remainingWeeks > 0 &&
+    player.contract.rosterBonusPaidYear !== getCurrentPlayerPaymentYear() ? player.contract.rosterBonus || 0 : 0;
+  const convertible = round1(baseConvertible + rosterConvertible);
+  if (convertible <= 0) return { reason: "The player's base salary is already at the minimum." };
+  if (team.cash < convertible) return { reason: "Insufficient team cash to pay the signing bonus." };
+  const years = Math.min(5, player.contract.yearsLeft + existingVoidYears + additionalVoidYears);
+  const tenths = Math.round(convertible * 10);
+  const amounts = Array.from({ length: years }, (_, index) =>
+    (Math.floor(tenths / years) + (index < tenths % years ? 1 : 0)) / 10);
+  const payrollBaseSalary = remainingWeeks
+    ? roundMoney(annualBase - baseConvertible * 18 / remainingWeeks) : annualBase;
+  return { convertible, baseConvertible, rosterConvertible, amounts, payrollBaseSalary,
+    savings: round1(convertible - amounts[0]) };
+}
+
+function applyPlayerRestructure(team, player, additionalVoidYears = 0) {
+  const terms = getRestructureTerms(player, team, additionalVoidYears);
+  if (terms.reason) return { accepted: false, reason: terms.reason };
+  const contract = player.contract;
+  const schedule = Array.isArray(contract.bonusProrationSchedule)
+    ? contract.bonusProrationSchedule.slice()
+    : Array.from({ length: contract.yearsLeft }, () => contract.proratedBonus);
+  const totalYears = contract.yearsLeft + (contract.voidYears || 0) + additionalVoidYears;
+  while (schedule.length < totalYears) schedule.push(0);
+  terms.amounts.forEach((amount, index) => {
+    schedule[index] = round1(schedule[index] + amount);
+  });
+  contract.bonusProrationSchedule = schedule;
+  contract.voidYears = (contract.voidYears || 0) + additionalVoidYears;
+  if (Array.isArray(contract.guaranteedBaseSchedule) && contract.guaranteedBaseSchedule.length) {
+    contract.guaranteedBaseSchedule[0] = roundMoney(Math.max(0,
+      contract.guaranteedBaseSchedule[0] - terms.baseConvertible));
+  }
+  contract.proratedBonus = schedule[0];
+  contract.baseSalaryAfterRestructure = Number.isFinite(contract.baseSalaryAfterTrade)
+    ? contract.baseSalaryAfterTrade : contract.baseSalary;
+  contract.baseSalary = roundMoney(contract.baseSalary - terms.baseConvertible);
+  if (terms.rosterConvertible) {
+    contract.rosterBonusAfterRestructure = contract.rosterBonus;
+    contract.rosterBonus = 0;
+  }
+  contract.payrollBaseSalary = terms.payrollBaseSalary;
+  player.restructuredThisYear = true;
+  recordPlayerCashPayment(team, player, terms.convertible, "restructureBonus", getCurrentPlayerPaymentYear());
+  refreshPendingRollover(team);
+  return { accepted: true };
+}
+
+function refreshPendingRollover(team) {
+  if (G.phase === "CONTRACT_DECISIONS" && G.pendingSeasonRollover) {
+    const earned = team.roster.reduce((sum, candidate) => sum + getEarnedIncentives(candidate), 0);
+    G.pendingSeasonRollover.rolloverCaps[team.id] =
+      roundMoney(Math.max(0, getTeamCapInfo(team).space - earned));
+  }
+}
+
+function applyAutomaticRestructures(team) {
+  const candidates = team.roster.filter(player => player.squad === "ACTIVE")
+    .sort((a, b) =>
+      Number(Boolean(b.contract.autoRestructureClause)) - Number(Boolean(a.contract.autoRestructureClause)) ||
+      b.contract.baseSalary - a.contract.baseSalary);
+  for (const player of candidates) {
+    if (getTeamCapInfo(team).space >= 0) break;
+    const result = applyPlayerRestructure(team, player);
+    if (result.accepted) {
+      G.news.unshift(player.contract.autoRestructureClause
+        ? `${team.city} ${team.name} exercised an auto-restructure clause for ${player.pos} ${player.name}.`
+        : `${team.city} ${team.name} restructured ${player.pos} ${player.name}'s contract.`);
+    }
+  }
+}
+
+function restructureContract(playerId, additionalVoidYears = 0) {
   const team = G.teams[G.userTeamId];
-  const p = team.roster.find(x => x.id === playerId);
-  if (!p || p.contract.yearsLeft < 2 || p.contract.baseSalary <= 1.2) return;
-  const convertible = round1(p.contract.baseSalary - Math.max(0.5, 1.1 - getGmModifier("restructure")));
-  const spreadYrs = Math.min(5, p.contract.yearsLeft);
-  p.contract.baseSalary = round1(p.contract.baseSalary - convertible);
-  p.contract.proratedBonus = round1(p.contract.proratedBonus + round1(convertible / spreadYrs));
+  const player = team.roster.find(candidate => candidate.id === playerId);
+  const result = applyPlayerRestructure(team, player, additionalVoidYears);
+  if (!result.accepted) { alert(result.reason); return false; }
   closeModal(); saveGame(); render();
+  return true;
 }
 
 function toggleSquad(playerId) {
@@ -1897,13 +2827,13 @@ function toggleSquad(playerId) {
   if (p.squad === "ROOKIE") {
     return assignDraftedRookie(playerId, activeCount < 53 ? "ACTIVE" : "PS");
   } else if (p.squad === "PS") {
-    if (activeCount >= 53) { alert("Active roster is full (53/53)."); return; }
+    if (activeCount + getReservedRosterSlots(team) >= 53) { alert("Active roster and reserved slots are full (53/53)."); return; }
     p.squad = "ACTIVE";
     p.contract.baseSalary = Math.max(0.9, p.contract.baseSalary);
   } else {
     if (psCount >= 16) { alert("Practice Squad is full (16/16)."); return; }
     if (p.contract.proratedBonus > 0) {
-      team.deadCapCurrent = round1(team.deadCapCurrent + p.contract.proratedBonus * p.contract.yearsLeft);
+      team.deadCapCurrent = roundMoney(team.deadCapCurrent + getRemainingProratedBonus(p.contract));
       p.contract.proratedBonus = 0;
     }
     p.squad = "PS";
@@ -2006,6 +2936,7 @@ function startNextRegularSeason() {
       const replaceable = activePlayers.sort((a, b) => a.ovr - b.ovr)[0];
       if (replaceable && player.ovr > replaceable.ovr) {
         replaceable.previousTeamId = team.id;
+        replaceable.compensatoryEligible = false;
         replaceable.contract.yearsLeft = 0;
         G.freeAgents.push(replaceable);
         team.roster.splice(team.roster.indexOf(replaceable), 1);
@@ -2017,6 +2948,7 @@ function startNextRegularSeason() {
           player.contract = { yearsLeft: 1, baseSalary: 0.3, proratedBonus: 0, originalYears: 1 };
         } else {
           player.previousTeamId = team.id;
+          player.compensatoryEligible = false;
           player.contract.yearsLeft = 0;
           G.freeAgents.push(player);
           team.roster.splice(team.roster.indexOf(player), 1);
@@ -2030,9 +2962,10 @@ function startNextRegularSeason() {
         .sort((a, b) => a.player.ovr - b.player.ovr)[0];
       if (!lowestRated) break;
       const [player] = team.roster.splice(lowestRated.index, 1);
-      team.deadCapCurrent = round1(team.deadCapCurrent +
-        player.contract.proratedBonus * player.contract.yearsLeft);
+      team.deadCapCurrent = roundMoney(team.deadCapCurrent +
+        getRemainingProratedBonus(player.contract));
       player.previousTeamId = team.id;
+      player.compensatoryEligible = false;
       player.contract.yearsLeft = 0;
       G.freeAgents.push(player);
     }

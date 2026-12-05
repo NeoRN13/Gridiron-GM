@@ -106,6 +106,7 @@ const POSITION_ARCHETYPES = {
   LS: { archetypes: ["Precision Snapper","Blocking Snapper","Veteran Snapper"], buckets: ["snapAccuracy","blocking","awareness"] }
 };
 const HIDDEN_TRAITS = ["ChipOnShoulder","OffFieldBaggage","WorkoutWarrior","HighMotor","InjuryProne"];
+const CONTRACT_TRAITS = ["Team Loyal", "Mercenary"];
 const OWNER_ARCHETYPES = ["Big Spender","Patient Builder","Win-Now Meddler","Penny Pincher"];
 const OWNER_POLICIES = {
   "Big Spender": { budget:38, patience:7, buyout:0.5, overBudget:1.1 },
@@ -162,6 +163,7 @@ let saveWriteQueue = Promise.resolve();
 const rand = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
 const pick = arr => arr[Math.floor(Math.random() * arr.length)];
 const round1 = n => Math.round(n * 10) / 10;
+const roundMoney = n => Math.round(n * 1000000) / 1000000;
 const fmtM = n => (n < 0 ? "-$" : "$") + Math.abs(n).toFixed(1) + "M";
 function createGmProfile(details = {}) {
   const background = Object.prototype.hasOwnProperty.call(GM_SKILL_TREE, details.background) ? details.background : "FormerPlayer";
@@ -389,6 +391,16 @@ function generateMotivationArchetype() {
     roll < 0.80 ? "Resilient Veteran" : "Complacent";
 }
 
+function generateContractTraits(random = Math.random) {
+  const roll = random();
+  return roll < 0.1 ? [CONTRACT_TRAITS[0]] : roll < 0.2 ? [CONTRACT_TRAITS[1]] : [];
+}
+
+function ensureContractTraits(player) {
+  if (!Array.isArray(player.traits)) player.traits = generateContractTraits();
+  return player.traits;
+}
+
 function genPlayer(pos, isRookie = false, tier = "depth") {
   const age = isRookie ? rand(21, 23) : rand(22, 33);
   const archetype = POSITION_ARCHETYPES[pos];
@@ -410,7 +422,8 @@ function genPlayer(pos, isRookie = false, tier = "depth") {
   return {
     id: "p_" + Math.random().toString(36).slice(2, 10),
     name: pick(FIRST_NAMES) + " " + pick(LAST_NAMES),
-    pos, age, ovr: baseOvr, pot, motivationArchetype: generateMotivationArchetype(),
+    pos, age, ovr: baseOvr, pot, accruedSeasons: isRookie ? 0 : Math.max(0, age - 22),
+    motivationArchetype: generateMotivationArchetype(),
     discipline: rand(45, 95),
     technique: rand(45, 95),
     awareness: rand(45, 95),
@@ -418,6 +431,7 @@ function genPlayer(pos, isRookie = false, tier = "depth") {
     xp: 0,
     skillPoints: 0,
     archetypeBuckets: createArchetypeBuckets(pos),
+    traits: generateContractTraits(),
     hiddenTraits: HIDDEN_TRAITS.filter(trait =>
       !["ChipOnShoulder","OffFieldBaggage","WorkoutWarrior"].includes(trait) && Math.random() < 0.1),
     injury: { type: null, weeksRemaining: 0, severity: "Healthy", playingThrough: false },
@@ -935,7 +949,7 @@ function initNewLeague(userTeamIdx = 31) {
       marketSize: t.mkt, primary: t.primary, secondary: t.secondary,
       wins: 0, losses: 0, pf: 0, pa: 0,
       cash: 85.0, rolloverCap: round1(rand(4, 15)),
-      deadCapCurrent: 0, deadCapNext: 0,
+      deadCapCurrent: 0, deadCapNext: 0, postJune1CutsRemaining: 2,
       schemes: createTeamSchemes(),
       owner: createTeamOwner(staff),
       interviewsRemaining: 15,
@@ -1129,29 +1143,86 @@ function saveGame() {
   return write;
 }
 
+function getContractRosterAndWorkoutBonus(contract) {
+  return (contract.rosterBonus || 0) + (contract.workoutBonus || 0);
+}
+
+function getPlayerContractCapHit(player) {
+  return player.contract.baseSalary + player.contract.proratedBonus +
+    getContractRosterAndWorkoutBonus(player.contract);
+}
+
+function getPaidPlayerBaseSalary(player, team = null) {
+  const owner = team || G.teams.find(candidate => candidate.roster.includes(player));
+  if (!owner) return 0;
+  const year = getCurrentPlayerPaymentYear();
+  return (owner.playerCashPayments || []).filter(payment =>
+    payment.year === year && payment.playerId === player.id && payment.category === "baseSalary")
+    .reduce((sum, payment) => sum + payment.amountDollars, 0) / 1000000;
+}
+
 function getTeamCapInfo(team) {
-  const effectiveCap = round1(G.leagueBaseCap + team.rolloverCap);
-  let activeCap = 0, psCap = 0;
+  const effectiveCap = roundMoney(G.leagueBaseCap + team.rolloverCap);
+  let activeCap = 0, psCap = 0, rightsCap = 0, offerSheetCap = 0;
   team.roster.forEach(p => {
     if (p.squad === "PS") psCap += 0.3;
-    else activeCap += p.contract.baseSalary + p.contract.proratedBonus;
+    else activeCap += getPlayerContractCapHit(p);
   });
-  const totalUsed = round1(activeCap + psCap + team.deadCapCurrent);
+  (G.freeAgents || []).forEach(player => {
+    if (player.freeAgentRights && player.freeAgentRights.teamId === team.id) {
+      rightsCap += player.freeAgentRights.salary;
+    }
+  });
+  (G.offerSheets || []).forEach(sheet => {
+    if (sheet.status === "PENDING" && sheet.signingTeamId === team.id) offerSheetCap += sheet.capHit;
+  });
+  activeCap += rightsCap + offerSheetCap;
+  const totalUsed = roundMoney(activeCap + psCap + team.deadCapCurrent);
   return {
     baseCap: G.leagueBaseCap, rollover: team.rolloverCap, effectiveCap,
-    activeCap: round1(activeCap), psCap: round1(psCap),
-    deadCapCurrent: round1(team.deadCapCurrent), deadCapNext: round1(team.deadCapNext),
-    totalUsed, space: round1(effectiveCap - totalUsed)
+    activeCap: roundMoney(activeCap), psCap: roundMoney(psCap),
+    rightsCap: round1(rightsCap), offerSheetCap: round1(offerSheetCap),
+    deadCapCurrent: roundMoney(team.deadCapCurrent), deadCapNext: roundMoney(team.deadCapNext),
+    totalUsed, space: roundMoney(effectiveCap - totalUsed)
   };
 }
 
 function getCutDeadCap(player) {
-  const yrs = player.contract.yearsLeft;
   const perYr = player.contract.proratedBonus;
-  const totalAccel = round1(Math.max(yrs * perYr, player.contract.guaranteedAmount || 0));
-  const currentHit = round1(player.contract.baseSalary + perYr);
+  const remainingBonus = getRemainingProratedBonus(player.contract);
+  const contract = player.contract;
+  const vestedYears = Math.min(contract.yearsLeft, contract.guaranteedBaseYears || 0);
+  const futureBase = Number.isFinite(contract.baseSalaryAfterRestructure)
+    ? contract.baseSalaryAfterRestructure : contract.baseSalary;
+  const rollingBase = vestedYears > 0
+    ? contract.baseSalary + Math.max(0, vestedYears - 1) * futureBase : 0;
+  const scheduledBase = Array.isArray(contract.guaranteedBaseSchedule)
+    ? contract.guaranteedBaseSchedule.reduce((sum, amount) => sum + amount, 0) : 0;
+  const guaranteedBase = roundMoney(Math.max(rollingBase,
+    scheduledBase, (contract.guaranteedAmount || 0) - remainingBonus, 0));
+  const year = getCurrentPlayerPaymentYear();
+  const paidBonuses = (contract.rosterBonusPaidYear === year ? contract.rosterBonus || 0 : 0) +
+    (contract.workoutBonusPaidYear === year ? contract.workoutBonus || 0 : 0);
+  const paidBase = getPaidPlayerBaseSalary(player);
+  const additionalPaidBase = Math.max(0, paidBase - Math.min(contract.baseSalary, guaranteedBase));
+  const totalAccel = roundMoney(remainingBonus + guaranteedBase + paidBonuses + additionalPaidBase);
+  const currentHit = roundMoney(getPlayerContractCapHit(player));
   return {
-    totalAccel, currentHit, netSavingsNow: round1(currentHit - totalAccel),
-    postJuneNow: perYr, postJuneNext: round1(Math.max(0, yrs - 1) * perYr)
+    totalAccel, currentHit, netSavingsNow: roundMoney(currentHit - totalAccel),
+    guaranteedBase,
+    postJuneNow: roundMoney(perYr + guaranteedBase + paidBonuses + additionalPaidBase),
+    postJuneNext: round1(Math.max(0, remainingBonus - perYr))
   };
+}
+
+function getRemainingProratedBonus(contract) {
+  if (Array.isArray(contract.bonusProrationSchedule)) {
+    return round1(contract.bonusProrationSchedule.reduce((sum, amount) => sum + amount, 0));
+  }
+  return round1(Math.max(0, contract.yearsLeft) * contract.proratedBonus);
+}
+
+function getPostJune1CutsRemaining(team) {
+  return Number.isInteger(team.postJune1CutsRemaining)
+    ? Math.max(0, Math.min(2, team.postJune1CutsRemaining)) : 2;
 }
