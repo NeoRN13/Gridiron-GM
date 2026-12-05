@@ -20,6 +20,10 @@ header {
 }
 .cap-val { font-weight: 700; color: var(--green); }
 .cap-neg { color: var(--red); }
+.release-actions, .title-release-actions { display: flex; align-items: center; gap: 8px; }
+.title-release-actions { justify-content: center; margin-top: 12px; }
+.version-pill { border-radius: 999px; padding: 5px 8px; font-size: 11px; }
+.handbook-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
 
 main { padding: 12px; max-width: 720px; margin: 0 auto; }
 .card {

@@ -543,6 +543,7 @@ async function createGame(initializeGame = true) {
         className: "",
         style: {},
         dataset: {},
+        focus() {},
         setAttribute() {},
         classList: { add() {}, remove() {}, toggle() {} }
       });
@@ -2327,12 +2328,12 @@ test("GM modifiers affect negotiation, scouting, roster fatigue and draft XP", a
   assert.equal(run("G.gmOwner.approval"), run("G.teams[G.userTeamId].owner.approval"));
 });
 
-test("supports independent save slots and imports a v2 payload from the previous storage key", async () => {
+test("supports independent save slots without importing old localStorage saves", async () => {
   const context = await createGame(false);
   const storage = context.testStorage;
   const run = script => vm.runInContext(script, context);
   const title = run('document.getElementById("appMain").innerHTML');
-  assert.match(title, /GRIDIRON GM/);
+  assert.match(title, /Fourth and Ledger/);
   assert.match(title, /5 Save Slots/);
 
   await run("startNewGameInSlot(1, 0)");
@@ -2352,9 +2353,45 @@ test("supports independent save slots and imports a v2 payload from the previous
 
   await run("deleteSaveSlotData(1); deleteSaveSlotData(2)");
   storage.set("gridiron_gm_save_v1", JSON.stringify(storedSlots[0].game));
-  const migratedSlots = await run("getSaveSlots()");
-  assert.equal(migratedSlots[0].game.userTeamId, 0);
-  assert.equal(storage.has("gridiron_gm_save_v1"), false);
+  const emptySlots = await run("getSaveSlots()");
+  assert.equal(emptySlots[0].game, null);
+  assert.equal(storage.has("gridiron_gm_save_v1"), true);
+});
+
+test("release metadata and handbook are structured, fictional and rendered safely", async () => {
+  const context = await createGame(false);
+  const run = script => vm.runInContext(script, context);
+  const metadata = JSON.parse(run("JSON.stringify({name:APP_NAME, version:APP_VERSION, notes:PATCH_NOTES, sections:GM_HANDBOOK_SECTIONS})"));
+  assert.equal(metadata.name, "Fourth and Ledger");
+  assert.match(metadata.version, /^v\d+\.\d+\.\d+-beta$/);
+  assert.equal(metadata.notes[0].version, metadata.version);
+  assert.ok(metadata.notes.every(note => note.version && note.items.length && note.items.every(item => typeof item === "string" && item.trim())));
+  assert.equal(metadata.sections.length, 5);
+  assert.ok(metadata.sections.every(section => section.title && section.entries.length &&
+    section.entries.every(entry => entry.title && entry.text)));
+  const releaseText = JSON.stringify(metadata) + fs.readFileSync(path.join(__dirname, "..", "CHANGELOG.md"), "utf8");
+  const prohibited = /\b(?:NFL|NCAA|Super Bowl|Pro Bowl|Cardinals|Falcons|Ravens|Bills|Panthers|Bears|Bengals|Browns|Cowboys|Broncos|Lions|Packers|Texans|Colts|Jaguars|Chiefs|Raiders|Chargers|Rams|Dolphins|Vikings|Patriots|Saints|Giants|Jets|Eagles|Steelers|49ers|Seahawks|Buccaneers|Titans|Commanders|Tom Brady|Patrick Mahomes|Jerry Rice)\b/i;
+  assert.doesNotMatch(releaseText, prohibited);
+  const html = fs.readFileSync(path.join(__dirname, "..", "index.html"), "utf8");
+  assert.match(html, /<button[^>]+onclick="openHandbook\(\)"[^>]*>GM Handbook \/ FAQ<\/button>/);
+  assert.match(run('document.getElementById("appMain").innerHTML'), /New GM Guide \/ Rules/);
+  run('document.getElementById("handbookFilter").value = ""; openHandbook()');
+  const modal = run('document.getElementById("modalContent").innerHTML');
+  assert.match(modal, /aria-pressed="true"/);
+  assert.match(modal, /<label for="handbookFilter">/);
+  assert.match(run('document.getElementById("handbookEntries").innerHTML'), /Schedule and playoffs/);
+  run('document.getElementById("handbookFilter").value = "injured reserve"; renderHandbookEntries()');
+  assert.match(run('document.getElementById("handbookEntries").innerHTML'), /Injured reserve/);
+  assert.doesNotMatch(run('document.getElementById("handbookEntries").innerHTML'), /Schedule and playoffs/);
+  run('document.getElementById("handbookFilter").value = ""; selectHandbookSection(1)');
+  assert.match(run('document.getElementById("handbookEntries").innerHTML'), /Restructures and void years/);
+  run("selectHandbookSection(0)");
+  run('GM_HANDBOOK_SECTIONS[0].entries.push({title:"<script>", text:"<img>"}); document.getElementById("handbookFilter").value = ""; renderHandbookEntries()');
+  assert.match(run('document.getElementById("handbookEntries").innerHTML'), /&lt;script&gt;/);
+  assert.doesNotMatch(run('document.getElementById("handbookEntries").innerHTML'), /<script>/);
+  run("openPatchNotes()");
+  assert.match(run('document.getElementById("modalContent").innerHTML'), /v0\.9\.0-beta/);
+  assert.equal(run("SAVE_DATABASE_NAME"), "gridiron_gm_saves");
 });
 
 test("initializes the v2 scheme, owner, staff, player, and team-specific scouting models", async () => {
@@ -2512,13 +2549,6 @@ test("discards saves without schema v2 and preserves valid v2 save slots", async
   const run = script => vm.runInContext(script, context);
   const savedV2 = JSON.parse(JSON.stringify((await run("getSaveSlots()"))[0].game));
   const liveGameBeforeLoadAttempt = JSON.parse(JSON.stringify(run("G")));
-  const alternateV2 = JSON.parse(JSON.stringify(savedV2));
-  alternateV2.week = 2;
-  context.alternateV2 = alternateV2;
-  const importResult = JSON.parse(JSON.stringify(await run("importV2SaveIntoEmptySlot(alternateV2)")));
-  assert.equal(importResult.imported, false);
-  assert.deepEqual(importResult.game, savedV2,
-    "a v2 save that appears before import must not be overwritten");
   await run("discardSaveSlotIfObsolete(1)");
 
   const obsoleteSave = { year: 2019, teams: [], userTeamId: 7 };
@@ -2532,16 +2562,15 @@ test("discards saves without schema v2 and preserves valid v2 save slots", async
   assert.equal(slots[0].game.userTeamId, savedV2.userTeamId);
   assert.deepEqual(JSON.parse(JSON.stringify(slots[0].game)), savedV2);
   assert.equal(slots[2].game, null);
-  assert.equal(context.testStorage.has("gridiron_gm_save_v1"), false);
+  assert.equal(context.testStorage.has("gridiron_gm_save_v1"), true);
   assert.deepEqual(JSON.parse(JSON.stringify(run("G"))), liveGameBeforeLoadAttempt);
 
   const emptyContext = await createGame(false);
   const emptyRun = script => vm.runInContext(script, emptyContext);
   emptyContext.testStorage.set("gridiron_gm_save_v1", JSON.stringify(savedV2));
-  const importedSlots = await emptyRun("getSaveSlots()");
-  assert.equal(importedSlots[0].game.schemaVersion, 2);
-  assert.equal(importedSlots[0].game.userTeamId, savedV2.userTeamId);
-  assert.equal(emptyContext.testStorage.has("gridiron_gm_save_v1"), false);
+  const emptySlots = await emptyRun("getSaveSlots()");
+  assert.equal(emptySlots[0].game, null);
+  assert.equal(emptyContext.testStorage.has("gridiron_gm_save_v1"), true);
 });
 
 test("generates round-based prospects with combine-driven ratings and rare late gems", async () => {
