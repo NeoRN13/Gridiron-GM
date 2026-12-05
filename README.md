@@ -40,7 +40,13 @@ New franchises use `SCHEMA_VERSION = 2`. Saves from older schemas are discarded 
 
 After re-signing and before free agency, the league records a saved progression and retirement report. Base ratings follow attribute changes and stay between 40 and the player's potential (at most 99); temporary motivation modifiers affect game ratings separately. The report can be reopened from the hub and includes team and league progression and league retirements.
 
-The simulation does not record snaps, position coaches, or discipline grades. Playing time is therefore a bounded proxy: games played divided by scheduled regular-season games, multiplied by 1.0 for a starter by position/depth or 0.45 for a reserve. Offensive, defensive, or special-teams coordinator rating represents development coaching; an 85-rated head coach represents strict discipline. Honors can trigger longevity when available, but this version does not generate All-Pro or Pro Bowl awards. Major-injury effects use the existing injury state; the game does not currently generate injuries. Injured players who are not playing through miss games while their recovery timer counts down.
+Progression playing time is a bounded proxy: games played divided by scheduled regular-season games, multiplied by 1.0 for a starter by position/depth or 0.45 for a reserve. Offensive, defensive, or special-teams coordinator rating represents development coaching; an 85-rated head coach represents strict discipline. Honors can trigger longevity when available, but this version does not generate All-Pro or Pro Bowl awards.
+
+## Injuries and medical care
+
+Game injuries depend on snap share, durability, traits, scheme and position; minor injuries can be played through in late-season contention or the playoffs. Camp is simulated without missed-game injuries, and its wear fades during the first four weeks. Short-rest games temporarily reduce readiness and increase rotation and minor-tweak risk. Physio and default team medical grades affect soft-tissue prevention, recovery and major lower-body injury consequences.
+
+The roster and league injury reports show injuries and IR controls. Players with at least four weeks remaining may be placed on IR, freeing an active roster spot while their contract remains on the cap. A player must spend four calendar weeks on IR and recover before activation; each team gets eight returns per season. Recovery continues through byes and a 24-week offseason, and IR carries across seasons. Existing schema-v2 saves receive safe medical defaults without changing their schema.
 
 ## GM career
 

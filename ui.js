@@ -242,7 +242,8 @@ async function loadSaveSlot(slotId) {
   normalizeDraftPickAssets();
   if (G.phase === "OFFSEASON" && G.offseasonStage === "DRAFT" &&
       (!G.draftPicks.length || G.draftYear !== G.year + 1)) initializeDraftOrder();
-  [...G.teams.flatMap(team => team.roster), ...G.freeAgents].forEach(player => {
+  [...G.teams.flatMap(team => team.roster), ...G.freeAgents, ...(G.draftClass || [])].forEach(player => {
+    ensurePlayerMedicalState(player);
     ensureStats(player);
     ensureCareerStats(player);
   });
@@ -251,6 +252,7 @@ async function loadSaveSlot(slotId) {
     if (!hasPlayedGames) G.schedule = generateSchedule(G.teams);
     G.scheduleRulesVersion = SCHEDULE_RULES_VERSION;
   }
+  ensureScheduleGameDays(G.schedule);
   await saveGame();
   currentTab = "hub";
   render();
@@ -387,6 +389,51 @@ function chooseGmJob(teamId) {
   saveGame(); render();
 }
 
+function injuredStarterAlert(team) {
+  ensureTeamGameplayState(team);
+  const offense = getOffensePackageProfile(team);
+  const defense = getDefenseFrontProfile(team);
+  const slots = { QB:1, RB:offense.rb, WR:offense.wr, TE:offense.te, OL:offense.ol,
+    DL:defense.dl, LB:defense.lb, CB:defense.cb, S:defense.s };
+  const injured = Object.entries(slots).flatMap(([position, count]) =>
+    team.depthChart[position].slice(0, count).map(id => team.roster.find(player => player.id === id)))
+    .filter(player => player && (player.onIR || (player.injury &&
+      (player.injury.weeksRemaining > 0 || player.injury.seasonEndingYear === G.year))));
+  return injured.length ? `<div class="sub-meta" style="color:var(--red);margin:8px 0">Injured starters: ${
+    injured.map(player => `${player.pos} ${escapeGmText(player.name)}`).join(", ")}</div>` : "";
+}
+
+function viewInjuryReport(team) {
+  ensureTeamGameplayState(team);
+  const players = team.roster.filter(player => player.onIR || (player.injury &&
+    (player.injury.weeksRemaining > 0 || player.injury.seasonEndingYear === G.year)));
+  return `<div class="card">
+    <div class="card-header"><span>Injury Report — ${escapeGmText(team.city)} ${escapeGmText(team.name)}</span>
+      <span class="badge">IR returns ${Math.max(0, 8 - team.irActivationsUsed)} / 8</span></div>
+    ${players.length ? players.map(player => {
+      const injury = player.injury;
+      const details = injury ? `${escapeGmText(injury.type)} • ${escapeGmText(injury.bodyArea)} • ${injury.weeksRemaining} week(s) • ${injury.playingThrough ? "Playing Through" : "Out"}` : "IR";
+      const control = team.id !== G.userTeamId ? "" : player.onIR
+        ? `<button class="sm secondary" onclick="changePlayerIR('${player.id}', false)">Activate from IR</button>`
+        : injury && injury.weeksRemaining >= 4
+          ? `<button class="sm secondary" onclick="changePlayerIR('${player.id}', true)">Place on IR</button>` : "";
+      return `<div class="row"><span><b>${player.pos} ${escapeGmText(player.name)}</b> ${player.onIR ? `<span class="badge">IR ${player.irWeeksElapsed} weeks</span>` : ""}<br><span class="sub-meta">${details}</span></span>${control}</div>`;
+    }).join("") : `<div class="sub-meta">No current injuries.</div>`}
+  </div>`;
+}
+
+function changePlayerIR(playerId, place) {
+  const team = G.teams[G.userTeamId];
+  const player = team.roster.find(candidate => candidate.id === playerId);
+  const success = place ? placePlayerOnIR(team, player) : activatePlayerFromIR(team, player);
+  if (!success) {
+    alert(place ? "IR requires an active player with at least four weeks remaining." :
+      "Activation requires four weeks on IR, recovery, an available return and an open active roster spot.");
+    return;
+  }
+  saveGame(); render();
+}
+
 function viewHub() {
   const t = G.teams[G.userTeamId];
   const ratings = getTeamUnitRatings(t);
@@ -409,6 +456,7 @@ function viewHub() {
       nextMatchHtml = `
         <div class="card">
           <div class="card-header"><span>Week ${G.week} Matchup</span><span class="badge">${loc} ${opp.city} ${opp.name} (${opp.wins}-${opp.losses})</span></div>
+          ${injuredStarterAlert(t)}
           <button style="width:100%" onclick="simWeek()">Simulate Week ${G.week}</button>
         </div>`;
     }
@@ -423,6 +471,7 @@ function viewHub() {
     nextMatchHtml = `
       <div class="card">
         <div class="card-header"><span>${roundLabels[G.playoffs.currentRound]}</span><span class="badge">${matchup}</span></div>
+        ${game ? injuredStarterAlert(t) : ""}
         <button style="width:100%" onclick="simWeek()">Simulate ${roundLabels[G.playoffs.currentRound]} Games</button>
       </div>`;
   } else if (G.phase === "CONTRACT_DECISIONS") {
@@ -534,6 +583,7 @@ function viewRoster() {
   const positions = ["ALL","PS","ROOKIE","QB","RB","WR","TE","OL","DL","LB","CB","S","K","P","LS"];
   return `
     ${viewCashFloorTracker(t)}
+    ${viewInjuryReport(t)}
     <div class="card">
       <div class="grid-2" style="margin-bottom:8px">
         <select onchange="rosterFilter=this.value;render()">
@@ -554,7 +604,10 @@ function viewRoster() {
               <div>
                 <span class="badge">${p.pos}</span>
                 ${p.squad === "PS" ? `<span class="badge ps">PS</span>` : ""}
+                ${p.onIR ? `<span class="badge">IR</span>` : ""}
                 ${p.squad === "ROOKIE" ? `<span class="badge rookie">ROOKIE</span>` : ""}
+                ${(p.traits || []).filter(trait => ["Injury Prone", "Ironbody"].includes(trait))
+                  .map(trait => `<span class="badge">${trait}</span>`).join("")}
                 <b>${p.name}</b> <span style="color:var(--muted);font-size:12px">(${p.age}y)</span>
               </div>
               <div style="font-size:11px;color:var(--muted);margin-top:2px">
@@ -1401,6 +1454,14 @@ function viewStats() {
 function viewLeague() {
   if (scheduleTeamId === null || !G.teams[scheduleTeamId]) scheduleTeamId = G.userTeamId;
   const selectedTeam = G.teams[scheduleTeamId];
+  if (leagueView === "INJURIES") return `
+    <div class="card"><div class="grid-3">
+      <button class="secondary" onclick="leagueView='STANDINGS';render()">Standings</button>
+      <button class="secondary" onclick="leagueView='SCHEDULE';render()">Schedule</button>
+      <button class="secondary" onclick="leagueView='PLAYOFFS';render()">Playoffs</button>
+    </div><select aria-label="Select team injury report" onchange="scheduleTeamId=Number(this.value);render()">
+      ${G.teams.map(team => `<option value="${team.id}" ${team.id === selectedTeam.id ? "selected" : ""}>${team.city} ${team.name}</option>`).join("")}
+    </select></div>${viewInjuryReport(selectedTeam)}`;
   if (leagueView === "PLAYOFFS") return viewPlayoffs();
   if (leagueView === "SCHEDULE") {
     const teamGames = G.schedule.map((games, index) => {
@@ -1424,6 +1485,7 @@ function viewLeague() {
           <button class="secondary" onclick="leagueView='STANDINGS';render()">Standings</button>
           <button onclick="leagueView='SCHEDULE';render()">Schedule</button>
           <button class="secondary" onclick="leagueView='PLAYOFFS';render()">Playoffs</button>
+          <button class="secondary" onclick="leagueView='INJURIES';render()">Injuries</button>
         </div>
         <select aria-label="Select team schedule" onchange="scheduleTeamId=Number(this.value);render()">
           ${G.teams.map(t => `<option value="${t.id}" ${t.id === selectedTeam.id ? "selected" : ""}>${t.city} ${t.name}</option>`).join("")}
@@ -1462,6 +1524,7 @@ function viewLeague() {
         <button onclick="leagueView='STANDINGS';render()">Standings</button>
         <button class="secondary" onclick="scheduleTeamId=G.userTeamId;leagueView='SCHEDULE';render()">Schedule</button>
         <button class="secondary" onclick="leagueView='PLAYOFFS';render()">Playoffs</button>
+        <button class="secondary" onclick="scheduleTeamId=G.userTeamId;leagueView='INJURIES';render()">Injuries</button>
       </div>
       ${sorted.map((t, i) => `
         <div class="row" style="${t.id===G.userTeamId?'background:rgba(56,189,248,0.1);padding:8px;border-radius:6px':''}">
@@ -1739,6 +1802,7 @@ function openPlayerModal(playerId) {
            <button class="secondary" onclick="assignDraftedRookie('${p.id}', 'PS')">Assign to 16-Man Practice Squad</button>`
         : p.squad === "ROOKIE"
           ? `<p class="sub-meta">This drafted player remains on the offseason roster until the final roster period.</p>`
+        : p.onIR ? `<p class="sub-meta">Activate this player from IR in the injury report.</p>`
         : `<button class="secondary" onclick="toggleSquad('${p.id}')">
             ${p.squad === "PS" ? "Promote to 53-Man Active Roster" : "Demote to 16-Man Practice Squad"}
           </button>`}

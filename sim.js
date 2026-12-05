@@ -499,18 +499,26 @@ function runPlayerProgression(player, team, year, topPerformers, random = Math.r
     keys.forEach(key => { player[key] -= decline; });
     player.ageSpeedLoss = (player.ageSpeedLoss || 0) + (keys.includes("speed") ? decline : 0);
   }
-  const injury = player.injury || {};
-  const injuryKey = injury.id || injury.type;
-  const returnedFromMajorInjury = /ACL|Achilles|Patellar/i.test(injury.type || "") &&
-    !(injury.weeksRemaining > 0);
-  if (returnedFromMajorInjury &&
-      player.lastProgressionInjury !== injuryKey && random() < (player.age >= 29 ? 0.5 : 0.25)) {
-    const loss = 2 + Math.floor(random() * 3);
-    ["speed", "acceleration", "agility"].forEach(key => { player[key] -= loss; });
-    tags.push("Major Injury Recovery");
-  }
-  if (returnedFromMajorInjury) player.lastProgressionInjury = injuryKey;
-  else if (!injury.type) delete player.lastProgressionInjury;
+  const medical = team && team.medicalFacilities
+    ? (getMedicalRating(team) + team.medicalFacilities.rehab) / 2 : 40;
+  const majorRisk = (player.age >= 29 ? 0.5 : 0.25) * (1 - 0.5 * getMedicalScale(medical));
+  const majorInjuries = [...(player.pendingMajorInjuries || [])];
+  if (player.pendingMajorInjury) majorInjuries.push(player.pendingMajorInjury);
+  if (!majorInjuries.length && player.injury) majorInjuries.push(player.injury);
+  majorInjuries.forEach(injury => {
+    const key = injury.id || injury.type;
+    const recovered = (injury.isLowerBodyMajor || /ACL|Achilles|Patellar/i.test(injury.type || "")) &&
+      !(injury.weeksRemaining > 0);
+    if (!recovered || player.lastProgressionInjury === key) return;
+    if (random() < majorRisk) {
+      const loss = 2 + Math.floor(random() * 3);
+      ["speed", "acceleration", "agility"].forEach(attribute => { player[attribute] -= loss; });
+      tags.push("Major Injury Recovery");
+    }
+    player.lastProgressionInjury = key;
+  });
+  delete player.pendingMajorInjury;
+  delete player.pendingMajorInjuries;
 
   player.effectiveOVRModifier = 0;
   const isPostPaydayReboundYear = player.postPaydaySeason === year;
@@ -553,11 +561,14 @@ function runPlayerProgression(player, team, year, topPerformers, random = Math.r
     addProgressionTrait(player, choices[Math.floor(random() * choices.length)], traitChanges);
   }
   if (player.age >= 30 && player.awareness >= 82) addProgressionTrait(player, "Mentor", traitChanges);
-  const missed = (player.injuryGamesMissed || 0) >= 6;
+  const missedGames = Math.max(player.injuryGamesMissed || 0, player.gamesMissedThisSeason || 0);
+  const missed = missedGames >= 6;
   if (missed && player.missedSixGamesLastYear === year - 1) addProgressionTrait(player, "Injury Prone", traitChanges);
   if (missed) player.missedSixGamesLastYear = year;
   if ((player.ageSpeedLoss || 0) >= 4) addProgressionTrait(player, "Step Slow", traitChanges);
   player.injuryGamesMissed = 0;
+  player.gamesMissedLastSeason = missedGames;
+  player.gamesMissedThisSeason = 0;
   const movers = PROGRESSION_ATTRIBUTES.map(key => ({
     attribute: key, change: Math.round((player[key] - beforeAttributes[key]) * 10) / 10
   })).filter(item => item.change !== 0).sort((a, b) => Math.abs(b.change) - Math.abs(a.change)).slice(0, 3);
@@ -605,7 +616,7 @@ function progressProspectScouting(team, prospect, report) {
 }
 
 function getTeamDepthOrder(team, position) {
-  ensureTeamGameplayState(team);
+  if (!team.gameMedicalPrepared) ensureTeamGameplayState(team);
   return team.depthChart[position].map(id => team.roster.find(player =>
     player.id === id && player.squad === "ACTIVE")).filter(Boolean);
 }
@@ -744,11 +755,12 @@ function assignBestSubPackages(team) {
 }
 
 function getSubPackagePlayer(team, key) {
-  ensureTeamGameplayState(team);
+  if (!team.gameMedicalPrepared) ensureTeamGameplayState(team);
   const playerId = team.subPackages[key];
   const player = getSubPackageCandidates(team, key).find(candidate =>
     candidate.id === playerId && isPlayerAvailable(candidate));
-  return player || null;
+  return player || getSubPackageCandidates(team, key).filter(isPlayerAvailable)
+    .sort((a, b) => getSubPackageScore(b, key) - getSubPackageScore(a, key))[0] || null;
 }
 
 function isLateSeasonYouthRotationActive(team) {
@@ -758,8 +770,8 @@ function isLateSeasonYouthRotationActive(team) {
   return team.clinchStatus === "e" || (G.week === 18 && team.clinchStatus === "z");
 }
 
-function getTeamPlayerDepthRank(team, player) {
-  ensureTeamGameplayState(team);
+function getTeamPlayerDepthRank(team, player, hydrated = false) {
+  if (!hydrated) ensureTeamGameplayState(team);
   for (const position of DEPTH_CHART_POSITIONS) {
     const rank = team.depthChart[position].indexOf(player.id);
     if (rank >= 0) return { position, rank };
@@ -767,13 +779,17 @@ function getTeamPlayerDepthRank(team, player) {
   return { position: player.pos, rank: 99 };
 }
 
-function getPlayerSnapShare(team, player) {
+function getPlayerSnapShare(team, player, hydrated = false) {
   if (player.squad !== "ACTIVE" || !isPlayerAvailable(player)) return 0;
-  const { rank } = getTeamPlayerDepthRank(team, player);
+  const { rank } = getTeamPlayerDepthRank(team, player, hydrated);
   const shares = [0.78, 0.42, 0.22, 0.12];
   let share = shares[Math.min(rank, shares.length - 1)];
   const assignedSpecialty = Object.values(team.subPackages).includes(player.id);
   if (assignedSpecialty) share = Math.min(0.95, share + 0.12);
+  if (team.gameShortRest) {
+    if (rank === 0) share = Math.max(0, share - 0.04);
+    else share = Math.min(0.95, share + 0.04);
+  }
   if (isLateSeasonYouthRotationActive(team)) {
     if (player.age <= 24 && rank > 0) share = Math.min(0.9, share + 0.25);
     else if (player.age > 24 && rank === 0) share = Math.max(0.4, share - 0.25);
@@ -799,17 +815,19 @@ function pickBySnapShare(players, extraWeight = null) {
 }
 
 function updateTeamSnapShares(team) {
-  ensureTeamGameplayState(team);
+  if (!team.gameMedicalPrepared) ensureTeamGameplayState(team);
   team.roster.filter(player => player.squad === "ACTIVE").forEach(player => {
-    player.snapShare = getPlayerSnapShare(team, player);
+    player.snapShare = getPlayerSnapShare(team, player, true);
   });
+  team.roster.filter(player => player.squad !== "ACTIVE").forEach(player => { player.snapShare = 0; });
 }
 
 function getTeamUnitRatings(team) {
   updateTeamSnapShares(team);
   const topAvg = (position, count) => {
     const pool = getTeamDepthPlayers(team, position, count);
-    return pool.length ? pool.reduce((sum, player) => sum + getEffectiveOvr(player), 0) / pool.length : 60;
+    return pool.length ? pool.reduce((sum, player) =>
+      sum + (team.gameMedicalPrepared ? getGameEffectiveOvr(player) : getEffectiveOvr(player)), 0) / pool.length : 60;
   };
   const front = getDefenseFrontProfile(team);
   const packageProfile = getOffensePackageProfile(team);
@@ -822,8 +840,8 @@ function getTeamUnitRatings(team) {
     ? ((team.gmRosterMorale === undefined ? 50 : team.gmRosterMorale) - 50) / 10 -
       (team.gmRosterFatigue || 0) / 5 : 0;
   return {
-    off: Math.round(off + ((team.staff.oc ? team.staff.oc.rating : 60) - 75)*0.15 + ((team.staff.hc ? team.staff.hc.rating : 60) - 75)*0.1 + careerBoost),
-    def: Math.round(def + ((team.staff.dc ? team.staff.dc.rating : 60) - 75)*0.15 + ((team.staff.hc ? team.staff.hc.rating : 60) - 75)*0.1 + careerBoost)
+    off: Math.round(off + ((team.staff.oc ? team.staff.oc.rating : 60) - 75)*0.15 + ((team.staff.hc ? team.staff.hc.rating : 60) - 75)*0.1 + careerBoost - (team.gameShortRest ? 1 : 0)),
+    def: Math.round(def + ((team.staff.dc ? team.staff.dc.rating : 60) - 75)*0.15 + ((team.staff.hc ? team.staff.hc.rating : 60) - 75)*0.1 + careerBoost - (team.gameShortRest ? 1 : 0))
   };
 }
 
@@ -952,9 +970,268 @@ function creditReturnStats(team, type) {
   }
 }
 
+function getMedicalRating(team) {
+  const staff = team && team.staff;
+  return staff && staff.headPhysio ? staff.headPhysio.rating : 40;
+}
+
+function getMedicalScale(rating) {
+  return Math.max(0, Math.min(1, (rating - 40) / 59));
+}
+
+function applyTrainingCampWear(team, year) {
+  ensureTeamGameplayState(team);
+  if (team.campWearYear === year) return;
+  const protection = 1 - 0.2 * getMedicalScale(getMedicalRating(team)) -
+    0.15 * getMedicalScale(team.medicalFacilities.conditioning);
+  team.roster.forEach(player => {
+    player.campWear = Math.min(100, Math.round((15 + Math.random() * 20) * protection));
+  });
+  team.campWearYear = year;
+}
+
+function isShortRest(team, game) {
+  if (G.phase !== "REGULAR" || G.week < 2 || !Array.isArray(G.schedule)) return false;
+  const previous = G.schedule[G.week - 2];
+  if (!Array.isArray(previous)) return false;
+  const last = previous.find(item => item.homeId === team.id || item.awayId === team.id);
+  return Boolean(last && Number.isInteger(last.day) && Number.isInteger(game.day) &&
+    7 + game.day - last.day < 7);
+}
+
+function getInjuryExposure(team, player, opponent, bodyArea, shortRest = false) {
+  const share = Math.max(0, Math.min(1, player.snapShare || 0));
+  if (!share) return 0;
+  const offense = getOffensePackageProfile(team).scheme;
+  const opponentScheme = opponent ? getOffensePackageProfile(opponent).scheme : offense;
+  const scheme = ["DL", "EDGE", "LB", "CB", "S"].includes(player.pos) ? opponentScheme : offense;
+  let factor = 1;
+  if (scheme === "Ground and Pound") {
+    if (["OL", "RB", "TE", "DL", "EDGE", "LB"].includes(player.pos)) factor *= 1.35;
+    if (player.pos === "WR") factor *= 0.8;
+  } else if (scheme === "Air Raid") {
+    if (player.pos === "OL") factor *= 0.8;
+    if (bodyArea === "lower_soft" && ["WR", "CB"].includes(player.pos)) factor *= 1.4;
+    if (player.pos === "QB") {
+      factor *= 1.2;
+      if (/Scrambl/i.test(player.archetype || "")) factor *= 1.3;
+      const blockers = getTeamDepthPlayers(team, "OL", 5);
+      if (blockers.length && blockers.reduce((sum, blocker) =>
+        sum + getSubPackageAttribute(blocker, "passBlock"), 0) / blockers.length < 72) factor *= 1.25;
+    }
+  }
+  const traits = [...(player.traits || []), ...(player.hiddenTraits || [])];
+  if (traits.includes("Ironbody")) factor *= 0.7;
+  if (traits.includes("Injury Prone") || traits.includes("InjuryProne")) factor *= 1.35;
+  factor *= 1.5 - (player.durability - 40) / 118;
+  if (bodyArea === "lower_soft") factor *= 1 - 0.2 * getMedicalScale(getMedicalRating(team));
+  return 0.035 * share * factor;
+}
+
+function chooseInjuryBodyArea(player, random = Math.random) {
+  const roll = random();
+  if (roll < (["WR", "CB", "RB", "S"].includes(player.pos) ? 0.55 : 0.32)) return "lower_soft";
+  if (roll < 0.65) return "lower_impact";
+  return roll < 0.92 ? "upper" : "concussion";
+}
+
+function createGameInjury(player, bodyArea, random = Math.random, minorOnly = false) {
+  const roll = random();
+  const severity = minorOnly || roll < 0.48 ? "minor" : roll < 0.76 ? "moderate" :
+    roll < 0.91 ? "severe" : "season_ending";
+  const ranges = { minor:[1, 2], moderate:[3, 5], severe:[6, 10], season_ending:[16, 36] };
+  const range = ranges[severity];
+  const major = ["lower_soft", "lower_impact"].includes(bodyArea) &&
+    ["severe", "season_ending"].includes(severity);
+  const types = {
+    lower_soft: major ? "Major tendon injury" : "Lower-body strain",
+    lower_impact: major ? "Major knee injury" : "Lower-body bruise",
+    upper: "Upper-body injury", concussion: "Concussion"
+  };
+  return { id: `${player.id}_${G.year}_${G.phase}_${G.week}_${Math.floor(random() * 1000000000)}`,
+    type: types[bodyArea], bodyArea, severity,
+    weeksRemaining: range[0] + Math.floor(random() * (range[1] - range[0] + 1)),
+    playingThrough: false, isLowerBodyMajor: major,
+    seasonEndingYear: severity === "season_ending" ? G.year : null, newThisWeek: true };
+}
+
+function choosePlayingThrough(team, player, random = Math.random) {
+  const injury = player.injury;
+  if (!injury || injury.weeksRemaining <= 0 || injury.severity !== "minor" || player.onIR) return false;
+  if (G.phase === "POSTSEASON") return true;
+  if (G.phase !== "REGULAR" || G.week < 15 || ["z", "e"].includes(team.clinchStatus)) return false;
+  const loyalty = player.preferences && Number.isFinite(player.preferences.loyalty) ? player.preferences.loyalty : 50;
+  return random() < Math.max(0, Math.min(1, (player.toughness + loyalty) / 200));
+}
+
+function getGameAttribute(player, key, team = null) {
+  const base = Number.isFinite(player[key]) ? player[key] :
+    ["energy", "stamina"].includes(key) ? 100 : player.ovr;
+  if (team && team.gameShortRest && ["energy", "stamina"].includes(key)) return Math.max(0, base - 2);
+  const injury = player.injury;
+  if (!injury || !injury.playingThrough) return base;
+  const keys = injury.bodyArea === "lower_soft" || injury.bodyArea === "lower_impact"
+    ? ["speed", "acceleration", "agility"] : injury.bodyArea === "upper"
+      ? ["strength", "throwPower", "runBlock", "passBlock"] : [];
+  return keys.includes(key) ? Math.max(0, base - (injury.gamePenalty || 3)) : base;
+}
+
+function getGameEffectiveOvr(player) {
+  const injury = player.injury;
+  if (!injury || !injury.playingThrough) return getEffectiveOvr(player);
+  const keys = injury.bodyArea === "lower_soft" || injury.bodyArea === "lower_impact"
+    ? ["speed", "acceleration", "agility"] : injury.bodyArea === "upper"
+      ? ["strength", "throwPower", "runBlock", "passBlock"] : [];
+  const loss = keys.length ? keys.reduce((sum, key) => sum +
+    (Number.isFinite(player[key]) ? player[key] : player.ovr) - getGameAttribute(player, key), 0) / keys.length : 0;
+  return getEffectiveOvr(player) - loss;
+}
+
+function prepareTeamForGame(team, game) {
+  ensureTeamGameplayState(team);
+  team.gameMedicalPrepared = true;
+  team.gameShortRest = isShortRest(team, game);
+  team.roster.forEach(player => {
+    if (player.injury) {
+      player.injury.playingThrough = choosePlayingThrough(team, player);
+      if (player.injury.playingThrough) player.injury.gamePenalty = rand(2, 4);
+    }
+  });
+}
+
+function applyGameInjuries(team, opponent) {
+  team.roster.filter(player => player.squad === "ACTIVE" && isPlayerAvailable(player) && player.snapShare > 0)
+    .forEach(player => {
+      const existing = player.injury;
+      if (existing && existing.playingThrough) {
+        const traits = [...(player.traits || []), ...(player.hiddenTraits || [])];
+        let risk = 0.2 * (traits.includes("Ironbody") ? 0.7 : 1);
+        risk *= 1 - 0.2 * getMedicalScale(getMedicalRating(team));
+        if (Math.random() < risk) {
+          existing.severity = "moderate";
+          existing.weeksRemaining = rand(3, 5);
+          existing.playingThrough = false;
+          existing.newThisWeek = true;
+        }
+        return;
+      }
+      if (existing && existing.weeksRemaining > 0) return;
+      const bodyArea = chooseInjuryBodyArea(player);
+      const risk = getInjuryExposure(team, player, opponent, bodyArea, team.gameShortRest);
+      if (Math.random() < risk) {
+        player.injury = createGameInjury(player, bodyArea);
+      } else if (Math.random() < ((G.phase === "REGULAR" && G.week <= 3 ? player.campWear / 100 * 0.006 : 0) +
+          (team.gameShortRest ? 0.002 : 0)) * player.snapShare *
+          (1 - 0.2 * getMedicalScale(getMedicalRating(team)))) {
+        player.injury = createGameInjury(player, "lower_soft", Math.random, true);
+      }
+    });
+}
+
+function advanceMedicalWeek(team) {
+  ensureTeamGameplayState(team);
+  team.roster.forEach(player => {
+    if (player.onIR) player.irWeeksElapsed++;
+    const injury = player.injury;
+    if (!injury || injury.weeksRemaining <= 0) return;
+    if (injury.newThisWeek) { delete injury.newThisWeek; return; }
+    injury.weeksRemaining--;
+    const rehab = (getMedicalRating(team) + team.medicalFacilities.rehab) / 2;
+    if (["moderate", "severe"].includes(injury.severity) && injury.weeksRemaining > 0 &&
+        Math.random() < 0.25 * getMedicalScale(rehab)) injury.weeksRemaining--;
+    if (injury.weeksRemaining <= 0 && injury.isLowerBodyMajor) {
+      if (!Array.isArray(player.pendingMajorInjuries)) player.pendingMajorInjuries = [];
+      if (!player.pendingMajorInjuries.some(entry => (entry.id || entry.type) === (injury.id || injury.type)))
+        player.pendingMajorInjuries.push({ ...injury });
+    }
+    if (injury.weeksRemaining <= 0) injury.playingThrough = false;
+  });
+  if (G.phase === "REGULAR" && G.week <= 4) team.roster.forEach(player => {
+    player.campWear = Math.max(0, player.campWear - Math.ceil(player.campWear / (5 - G.week)));
+  });
+}
+
+function placePlayerOnIR(team, player) {
+  if (!team || !player || !team.roster.includes(player) || player.squad !== "ACTIVE" || player.onIR ||
+      !player.injury || player.injury.weeksRemaining < 4) return false;
+  player.onIR = true;
+  player.squad = "IR";
+  player.irWeeksElapsed = 0;
+  player.injury.playingThrough = false;
+  return true;
+}
+
+function activatePlayerFromIR(team, player) {
+  if (!team || !player || !team.roster.includes(player) || !player.onIR || player.irWeeksElapsed < 4 ||
+      team.irActivationsUsed >= 8 || (player.injury && (player.injury.weeksRemaining > 0 ||
+      player.injury.seasonEndingYear === G.year)) ||
+      team.roster.filter(candidate => candidate.squad === "ACTIVE").length +
+        getReservedRosterSlots(team) >= 53) return false;
+  player.onIR = false;
+  player.squad = "ACTIVE";
+  player.irWeeksElapsed = 0;
+  team.irActivationsUsed++;
+  return true;
+}
+
+function manageCpuMedicalRoster(team) {
+  ensureTeamGameplayState(team);
+  team.roster.filter(player => player.onIR).forEach(player => activatePlayerFromIR(team, player));
+  team.roster.filter(player => player.squad === "ACTIVE" && player.injury &&
+    player.injury.weeksRemaining >= 4).forEach(player => placePlayerOnIR(team, player));
+  const minimum = { QB:1, RB:1, WR:3, TE:1, OL:5, DL:3, LB:2, CB:2, S:2, K:1, P:1, LS:1 };
+  const healthyAtPosition = position => team.roster.filter(player => player.pos === position &&
+    player.squad === "ACTIVE" && !player.suspensionGames && !player.onIR &&
+    (!player.injury || (player.injury.weeksRemaining <= 0 && player.injury.seasonEndingYear !== G.year))).length;
+  Object.entries(minimum).forEach(([position, count]) => {
+    while (healthyAtPosition(position) < count) {
+      if (team.roster.filter(player => player.squad === "ACTIVE").length + getReservedRosterSlots(team) >= 53 ||
+          getTeamCapInfo(team).space < 0.9) break;
+      let player = (G.freeAgents || []).find(candidate => candidate.pos === position &&
+        !candidate.freeAgentRights && isPlayerAvailable(candidate) &&
+        (!candidate.injury || candidate.injury.weeksRemaining <= 0) &&
+        !(G.offerSheets || []).some(sheet => sheet.status === "PENDING" && sheet.playerId === candidate.id));
+      if (!player) {
+        player = genPlayer(position, false, "depth");
+        const names = new Set([...G.teams.flatMap(item => item.roster), ...(G.freeAgents || []),
+          ...(G.draftClass || [])].map(candidate => candidate.name));
+        G.teams.forEach(item => {
+          if (item.owner) names.add(item.owner.name);
+          Object.values(item.staff || {}).forEach(value => {
+            (Array.isArray(value) ? value : [value]).forEach(member => {
+              if (member && member.name) names.add(member.name);
+            });
+          });
+        });
+        (G.staffCandidates || []).forEach(member => names.add(member.name));
+        if (G.gmProfile) names.add(G.gmProfile.name);
+        const baseName = player.name;
+        let suffix = 2;
+        while (names.has(player.name)) player.name = `${baseName} ${suffix++}`;
+      }
+      G.freeAgents = (G.freeAgents || []).filter(candidate => candidate.id !== player.id);
+      player.squad = "ACTIVE";
+      player.onIR = false;
+      player.contract = { yearsLeft:1, originalYears:1, baseSalary:0.9, proratedBonus:0 };
+      player.compensatoryEligible = false;
+      team.roster.push(player);
+      G.news.unshift(`${team.city} ${team.name} signed ${player.pos} ${player.name} for injury depth.`);
+    }
+    if (healthyAtPosition(position) < count) {
+      const key = `${G.year}_${G.phase}_${G.week}_${position}`;
+      if (team.lastMedicalShortage !== key) {
+        G.news.unshift(`${team.city} ${team.name} could not fill its healthy ${position} depth within roster and cap limits.`);
+        team.lastMedicalShortage = key;
+      }
+    }
+  });
+  ensureTeamGameplayState(team);
+}
+
 function isPlayerAvailable(player) {
-  return !player.suspensionGames && !(player.injury && player.injury.weeksRemaining > 0 &&
-    !player.injury.playingThrough);
+  return !player.onIR && !player.suspensionGames && !(player.injury &&
+    ((player.injury.seasonEndingYear === G.year) || (player.injury.weeksRemaining > 0 &&
+    !player.injury.playingThrough)));
 }
 
 function getAccruedSeasons(player) {
@@ -982,9 +1259,10 @@ function recordAccruedSeason(player, year) {
 function simSingleGame(game, isUserGame) {
   const home = G.teams[game.homeId];
   const away = G.teams[game.awayId];
+  [home, away].forEach(team => prepareTeamForGame(team, game));
   if (G.phase === "REGULAR" && game.countsForStandings !== false && !game.played) {
     [home, away].forEach(team => team.roster.forEach(player => {
-      if (player.squad !== "ACTIVE" || player.suspensionGames > 0) return;
+      if (!["ACTIVE", "IR"].includes(player.squad) || player.suspensionGames > 0) return;
       if (player.accruedSeasonGamesYear !== G.year) {
         player.accruedSeasonGamesYear = G.year;
         player.accruedSeasonGames = Math.min(17, ensureStats(player).games);
@@ -1072,13 +1350,21 @@ function simSingleGame(game, isUserGame) {
 
   [home, away].forEach(team => team.roster.forEach(player => {
     if (player.suspensionGames > 0) player.suspensionGames--;
-    if (player.injury && player.injury.weeksRemaining > 0) {
-      if (player.squad === "ACTIVE" && !player.injury.playingThrough) {
+    if (player.injury && (player.injury.weeksRemaining > 0 || player.onIR ||
+        player.injury.seasonEndingYear === G.year)) {
+      if ((player.squad === "ACTIVE" || player.onIR) && !player.injury.playingThrough) {
         player.injuryGamesMissed = (player.injuryGamesMissed || 0) + 1;
+        player.gamesMissedThisSeason++;
+        player.careerGamesMissed++;
       }
-      player.injury.weeksRemaining--;
     }
   }));
+  applyGameInjuries(home, away);
+  applyGameInjuries(away, home);
+  delete home.gameShortRest;
+  delete away.gameShortRest;
+  delete home.gameMedicalPrepared;
+  delete away.gameMedicalPrepared;
   game.played = true; game.homeScore = hScore; game.awayScore = aScore; game.logs = logs;
   const userTeam = [home, away].find(team => team.id === G.userTeamId);
   if (userTeam) {
@@ -1244,6 +1530,7 @@ function simWeek() {
 
   if (G.phase === "REGULAR" && G.week <= 18) {
     const completedWeek = G.week;
+    G.teams.filter(team => team.id !== G.userTeamId).forEach(manageCpuMedicalRoster);
     G.teams.forEach(team => recordRegularWeekCash(team, G.year, G.week));
     if (G.week >= 6 && G.week <= 14) generateWeeklyScoutBuzz(G.week);
     G.lastWeekLogs = [];
@@ -1252,6 +1539,7 @@ function simWeek() {
       simSingleGame(g, isUser);
       if (isUser) G.lastWeekLogs = g.logs;
     });
+    G.teams.forEach(advanceMedicalWeek);
     if (completedWeek >= 7 && completedWeek <= 9) simulateCpuDeadlineTrades(completedWeek);
     if (completedWeek >= 12) evaluatePlayoffClinchStatus();
     G.week++;
@@ -1259,6 +1547,7 @@ function simWeek() {
       beginPostseason();
     }
   } else if (G.phase === "POSTSEASON" && G.playoffs) {
+    G.teams.filter(team => team.id !== G.userTeamId).forEach(manageCpuMedicalRoster);
     const round = G.playoffs.rounds[G.playoffs.currentRound];
     G.lastWeekLogs = [];
     round.forEach(game => {
@@ -1267,6 +1556,7 @@ function simWeek() {
       game.winnerId = game.homeScore > game.awayScore ? game.homeId : game.awayId;
       if (isUser) G.lastWeekLogs = game.logs;
     });
+    G.teams.forEach(advanceMedicalWeek);
     buildNextPlayoffRound();
   }
   saveGame(); render();
@@ -1310,10 +1600,10 @@ function recordRegularWeekCash(team, year, week) {
   }
   if (season.paidWeeks.includes(week)) return;
   if (week !== season.paidWeeks.length + 1) season.complete = false;
-  team.roster.filter(player => player.squad === "ACTIVE" || player.squad === "PS")
+  team.roster.filter(player => player.squad === "ACTIVE" || player.squad === "PS" || player.onIR)
     .forEach(player => {
-      if (player.squad === "ACTIVE" && player.suspensionGames > 0) return;
-      if (player.squad === "ACTIVE") {
+      if ((player.squad === "ACTIVE" || player.onIR) && player.suspensionGames > 0) return;
+      if (player.squad === "ACTIVE" || player.onIR) {
         ["rosterBonus", "workoutBonus"].forEach(category => {
           const paidYear = `${category}PaidYear`;
           if (player.contract[paidYear] === year || !(player.contract[category] > 0)) return;
@@ -1816,9 +2106,9 @@ function getCpuCashFloorNeed(team) {
       window.years.some(entry => !entry.complete || entry.paidWeeks.length !== 18)) return 0;
   const capDollars = window.baseCapDollars + Math.round(G.leagueBaseCap * 1000000);
   const required = Math.floor((capDollars * 9 + 9) / 10);
-  const projectedSalaries = team.roster.filter(player => player.squad === "ACTIVE" || player.squad === "PS")
+  const projectedSalaries = team.roster.filter(player => player.squad === "ACTIVE" || player.squad === "PS" || player.onIR)
     .reduce((sum, player) => sum + Math.round((player.contract.baseSalary +
-      (player.squad === "ACTIVE" ? getContractRosterAndWorkoutBonus(player.contract) : 0)) * 1000000), 0);
+      (player.squad === "ACTIVE" || player.onIR ? getContractRosterAndWorkoutBonus(player.contract) : 0)) * 1000000), 0);
   const protectedSalaries = (G.freeAgents || []).filter(player =>
     player.freeAgentRights && player.freeAgentRights.teamId === team.id)
     .reduce((sum, player) => sum + Math.round(player.freeAgentRights.salary * 1000000), 0);
@@ -2802,6 +3092,7 @@ function processSeasonRolloverAndCap() {
       if (p.contract.yearsLeft > 0) return true;
       t.deadCapCurrent = roundMoney(t.deadCapCurrent + getRemainingProratedBonus(p.contract));
       p.previousTeamId = t.id;
+      if (p.onIR) { p.onIR = false; p.squad = "ACTIVE"; p.irWeeksElapsed = 0; }
       p.compensatoryEligible = !released && !p.freeAgentRights &&
         getFreeAgentClassification(p) === "UFA";
       p.compensatoryEligibleYear = p.compensatoryEligible ? G.year + 1 : null;
@@ -3169,6 +3460,7 @@ function toggleSquad(playerId) {
   const team = G.teams[G.userTeamId];
   const p = team.roster.find(x => x.id === playerId);
   if (!p) return;
+  if (p.onIR) { alert("Activate this player from IR before changing squads."); return; }
   const activeCount = team.roster.filter(x => x.squad === "ACTIVE").length;
   const psCount = team.roster.filter(x => x.squad === "PS").length;
 
@@ -3275,6 +3567,7 @@ function startNextRegularSeason() {
     alert("Assign or release every drafted rookie before Week 1.");
     return false;
   }
+  for (let week = 0; week < 24; week++) G.teams.forEach(advanceMedicalWeek);
   signAiFreeAgents();
   G.teams.filter(team => team.id !== G.userTeamId).forEach(team => {
     const rookies = team.roster.filter(player => player.squad === "ROOKIE")
@@ -3328,9 +3621,11 @@ function startNextRegularSeason() {
   G.teams.forEach(t => {
     t.wins = 0; t.losses = 0; t.pf = 0; t.pa = 0;
     t.clinchStatus = null;
+    t.irActivationsUsed = 0;
     t.gmRosterFatigue = 0;
     t.roster.forEach(p => { p.stats = {}; ensureStats(p); });
     ensureTeamGameplayState(t);
+    applyTrainingCampWear(t, G.year);
   });
   G.schedule = generateSchedule(G.teams);
   G.scheduleRulesVersion = SCHEDULE_RULES_VERSION;
