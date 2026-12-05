@@ -152,6 +152,20 @@ const MAX_SAVE_SLOTS = 5;
 const SAVE_DATABASE_NAME = "gridiron_gm_saves";
 const SAVE_OBJECT_STORE = "franchises";
 const PLAYER_STAT_KEYS = ["games","starts","snaps","fgMade","passAtt","passCmp","passYds","passTD","ints","rushAtt","rushYds","rushTD","recTargets","rec","recYds","recTD","tackles","sacks","defInts","fumLost","forcedFumbles","penalties","penYds"];
+const DETAIL_POSITION_RATINGS = {
+  QB:["THP","SAC","MAC","DAC"], RB:["CAR","ELU","BTK"], WR:["CTH","RTE","REL"],
+  TE:["CTH","RTE","REL"], OL:["PBK","RBK"], DL:["PMV","FMV","BSH","TAK"],
+  EDGE:["PMV","FMV","BSH","TAK"], LB:["PMV","FMV","BSH","TAK"],
+  CB:["MCV","ZCV","PRS"], S:["MCV","ZCV","PRS"], K:["KPW","KAC"], P:["KPW","KAC"]
+};
+const DETAIL_BUCKETS = {
+  THP:"armStrength", SAC:"accuracy", MAC:"accuracy", DAC:"accuracy", CAR:"vision",
+  ELU:"elusiveness", BTK:"power", CTH:"hands", RTE:"routeRunning", REL:"physicality",
+  PBK:"passBlocking", RBK:"runBlocking", PMV:"powerRush", FMV:"speedRush",
+  BSH:"runDefense", TAK:"runSupport", MCV:"manCoverage", ZCV:"zoneCoverage",
+  PRS:"press", KPW:"kickPower", KAC:"accuracy"
+};
+const DETAIL_PHYSICAL_RATINGS = { SPD:"speed", AGI:"agility", STR:"strength", STA:"stamina", AWR:"awareness", DUR:"durability" };
 const PLAYER_ACCOLADE_KEYS = ["mvps","opoys","dpoys","oroys","droys","cpoys","allLeagueFirst","allLeagueSecond","allStarSelections","championships"];
 const FIRST_NAMES = ["Alden","Bran","Caius","Corven","Dael","Emric","Fen","Garrick","Hollis","Iven","Joric","Kael","Lennox","Marek","Nolan","Orin","Perrin","Quill","Riven","Silas","Tavian","Ulric","Vesper","Wilder","Xander","Yoren","Zane","Zevin"];
 const LAST_NAMES = ["Arden","Blackthorn","Brightwell","Calder","Dunmar","Everett","Fairwind","Gale","Hawthorne","Iverson","Jaxley","Kestrel","Larkspur","Marlow","North","Oakley","Pryce","Quarry","Redmond","Stonefield","Talis","Vale","Weston","Whitlock","York","Zander"];
@@ -307,6 +321,34 @@ const pick = arr => arr[Math.floor(Math.random() * arr.length)];
 const round1 = n => Math.round(n * 10) / 10;
 const roundMoney = n => Math.round(n * 1000000) / 1000000;
 const fmtM = n => (n < 0 ? "-$" : "$") + Math.abs(n).toFixed(1) + "M";
+function ensurePlayerBaselineRatings(player) {
+  if (!player || typeof player !== "object") return;
+  if (!player.detailRatings || typeof player.detailRatings !== "object") player.detailRatings = {};
+  const keys = [...Object.keys(DETAIL_PHYSICAL_RATINGS), ...(DETAIL_POSITION_RATINGS[player.pos] || [])];
+  keys.forEach(key => {
+    if (Number.isFinite(player.detailRatings[key])) return;
+    const field = DETAIL_PHYSICAL_RATINGS[key];
+    const buckets = player.archetypeBuckets || {};
+    const bucket = buckets[DETAIL_BUCKETS[key]];
+    const fallback = field === "stamina" ? 99 :
+      Number.isFinite(player.technique) && !field ? player.technique : player.ovr;
+    const value = field && Number.isFinite(player[field]) ? player[field] :
+      (Number.isFinite(fallback) ? fallback : 60) + (Number.isFinite(bucket) ? bucket : 0);
+    player.detailRatings[key] = Math.max(40, Math.min(99, Math.round(value)));
+  });
+  if (!player.baselineRatings || typeof player.baselineRatings !== "object") {
+    player.baselineRatings = { ...player.detailRatings };
+  }
+  keys.forEach(key => {
+    if (!Number.isFinite(player.baselineRatings[key])) player.baselineRatings[key] = player.detailRatings[key];
+  });
+}
+
+function ensureBaselineRatings(state) {
+  if (!state || typeof state !== "object") return;
+  [...(state.teams || []).flatMap(team => team.roster || []), ...(state.freeAgents || []),
+    ...(state.draftClass || [])].forEach(ensurePlayerBaselineRatings);
+}
 function createDefaultDepthChart(roster) {
   return Object.fromEntries(DEPTH_CHART_POSITIONS.map(position => [
     position,
@@ -926,6 +968,7 @@ function genDraftClass(year, names = getReservedPlayerNames(G)) {
   });
   prospects.sort((a, b) => b.draftGrade - a.draftGrade);
   prospects.forEach((prospect, index) => { prospect.consensusRank = index + 1; });
+  prospects.forEach(ensurePlayerBaselineRatings);
   return prospects;
 }
 function generateScheduleLegacy(teams) {
@@ -1308,6 +1351,7 @@ function initNewLeague(userTeamIdx = 31, settings = null) {
   };
   ensureSettingsDefaults(G);
   ensureInitialFreeAgents(G);
+  ensureBaselineRatings(G);
   G.scoutingReports = createScoutingReports(G.teams, G.draftClass);
   ensureHistoricalSeeds(G);
   G.teams.forEach(team => { ensureTeamGameplayState(team); applyTrainingCampWear(team, G.year); });
@@ -1335,6 +1379,14 @@ function addCurrentSeasonToCareer(p, seasonYear) {
   if (p.careerStatsLastAddedYear === seasonYear) return;
   const seasonStats = ensureStats(p);
   const careerStats = ensureCareerStats(p);
+  if (!Array.isArray(p.seasonStatHistory)) p.seasonStatHistory = [];
+  if (!p.seasonStatHistory.some(entry => entry.year === seasonYear)) {
+    const teams = p.seasonStatTeams || [];
+    p.seasonStatHistory.push({ year:seasonYear,
+      team:p.seasonStatTeamsIncomplete ? "Unknown" :
+        teams.length === 1 ? teams[0] : teams.length > 1 ? "Multiple teams" : "Unknown",
+      stats:{ ...seasonStats } });
+  }
   PLAYER_STAT_KEYS.forEach(key => { careerStats[key] += seasonStats[key]; });
   p.careerStatsLastAddedYear = seasonYear;
   p.lastSeasonYear = seasonYear;
@@ -1428,6 +1480,7 @@ function saveGame() {
   if (!G || G.schemaVersion !== SCHEMA_VERSION) {
     throw new Error(`Cannot save a franchise without schema version ${SCHEMA_VERSION}.`);
   }
+  ensureBaselineRatings(G);
   const snapshot = JSON.parse(JSON.stringify(G));
   const write = saveWriteQueue.then(() => putSaveSlot(activeSaveSlotId, snapshot));
   saveWriteQueue = write.then(() => undefined, () => undefined);

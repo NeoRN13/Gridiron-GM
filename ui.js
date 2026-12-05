@@ -6,6 +6,8 @@ let draftPosFilter = "ALL";
 let draftRoundFilter = "ALL";
 let statsScope = "TEAM"; // TEAM | LEAGUE
 let statsCat = "PASS";   // PASS | RUSH | REC | DEF | PEN
+let statsSortKey = "YDS";
+let statsSortDirection = -1;
 let leagueView = "STANDINGS";
 let almanacView = "TIMELINE";
 let almanacYear = null;
@@ -93,6 +95,52 @@ function openLeagueSettings() {
     <button class="secondary" onclick="closeModal();render()">Close</button>`);
 }
 
+function navigationMenuHtml() {
+  const groups = [
+    ["Team", [["Roster","roster"],["Depth Chart","depth-chart"],["Staff & Facilities","staff"],["GM Office","gm"]]],
+    ["Transactions", [["Cap / Contracts","finances"],["Free Agents","free-agents"],["Trade Hub","trade"],
+      ["Draft & Scouting","draft"],["Comp Picks","compensatory"]]],
+    ["League & History", [["League Standings & Schedule","league"],["Stats","stats"],["Almanac & HOF","almanac"]]],
+    ["System", [["League Settings","settings"],["GM Handbook / FAQ","handbook"],["Patch Notes","patch"]]]
+  ];
+  return `<details id="navigationMenu" style="position:relative" onkeydown="if(event.key==='Escape'){this.open=false;this.querySelector('summary').focus()}">
+    <summary class="badge" style="cursor:pointer;white-space:nowrap">☰ Menu</summary>
+    <div class="card" style="position:absolute;top:100%;left:0;width:230px;max-height:80vh;overflow:auto;z-index:40">
+    ${groups.map(([group, entries]) => `<div><b>${group}</b>${entries.map(([label, target]) =>
+      `<button class="secondary sm" style="display:block;width:100%;text-align:left;margin:4px 0" onclick="navigateMenu('${target}')">${label}</button>`).join("")}</div>`).join("")}
+    </div></details>`;
+}
+
+function quickNavigationHtml() {
+  return [["hub","Hub"],["roster","Roster"],["depth-chart","Depth Chart"],["finances","Cap / Contracts"]]
+    .map(([tab, label]) => `<button class="tab-btn${currentTab === tab ? " active" : ""}" style="flex:1 1 0;min-width:0"
+      data-tab="${tab}" onclick="switchTab('${tab}')">${label}</button>`).join("") +
+    `<button class="tab-btn" style="flex:1 1 0;min-width:0" onclick="quickAdvance()">Advance Week</button>`;
+}
+
+function navigateMenu(target) {
+  const menu = document.getElementById("navigationMenu");
+  if (menu) {
+    menu.open = false;
+    const summary = menu.querySelector && menu.querySelector("summary");
+    if (summary) summary.focus();
+  }
+  if (target === "settings") return openLeagueSettings();
+  if (target === "handbook") return openHandbook();
+  if (target === "patch") return openPatchNotes();
+  if (target === "staff") {
+    switchTab("finances");
+    const section = document.getElementById("staffFacilities");
+    if (section) section.scrollIntoView({ block:"start" });
+    return;
+  }
+  switchTab(target);
+}
+
+function quickAdvance() {
+  if (G.phase === "REGULAR" || G.phase === "POSTSEASON") return requestAdvanceWeek();
+  switchTab("hub");
+}
 
 function switchTab(tab) {
   currentTab = tab;
@@ -156,6 +204,10 @@ function render() {
       if (!G) main.innerHTML = viewTitleScreen(slots);
     });
   }
+  if (typeof header.insertAdjacentHTML === "function" && !document.getElementById("navigationMenu")) {
+    header.insertAdjacentHTML("afterbegin", navigationMenuHtml());
+  }
+  nav.innerHTML = quickNavigationHtml();
   document.querySelectorAll(".tab-btn").forEach(button => {
     button.classList.toggle("active", button.dataset.tab === currentTab);
     if (button.dataset.tab === "free-agents") {
@@ -339,7 +391,10 @@ async function loadSaveSlot(slotId) {
     ensurePlayerAccolades(player);
     ensureStats(player);
     ensureCareerStats(player);
+    if (player.stats.games > 0 && !Array.isArray(player.seasonStatTeams))
+      player.seasonStatTeamsIncomplete = true;
   });
+  ensureBaselineRatings(G);
   if (!G.scheduleRulesVersion || G.scheduleRulesVersion < SCHEDULE_RULES_VERSION) {
     const hasPlayedGames = G.schedule.some(week => week.some(game => game.played));
     if (!hasPlayedGames) G.schedule = generateSchedule(G.teams);
@@ -1373,7 +1428,7 @@ function viewFinances() {
       <div class="row"><span>Next Year Dead Cap (Post-June 1)</span><span style="color:var(--yellow)">${fmtM(cap.deadCapNext)}</span></div>
       <div class="row"><span><b>Available Cap Space (Rolls Over)</b></span><b style="color:${cap.space>=0?'var(--green)':'var(--red)'}">${fmtM(cap.space)}</b></div>
     </div>
-    <div class="card">
+    <div class="card" id="staffFacilities">
       <div class="card-header"><span>Stadium & Owner Cash (${fmtM(t.cash)})</span></div>
       <div class="row"><span>Venue</span><b>${t.stadium.name} (Tier ${t.stadium.tier})</b></div>
       <div class="row"><span>Capacity</span><span>${t.stadium.capacity.toLocaleString()} seats</span></div>
@@ -1707,63 +1762,59 @@ function viewDraft() {
 }
 
 function viewStats() {
-  let pool = [];
-  if (statsScope === "TEAM") {
-    pool = G.teams[G.userTeamId].roster.map(p => ({ ...p, teamName: G.teams[G.userTeamId].name, teamId: G.userTeamId }));
-  } else {
-    G.teams.forEach(t => {
-      t.roster.forEach(p => { if (p.squad === "ACTIVE") pool.push({ ...p, teamName: t.name, teamId: t.id }); });
-    });
-  }
+  const categories = {
+    PASS:{ label:"Passing", columns:[["CMP","passCmp"],["ATT","passAtt"],["YDS","passYds"],["TD","passTD"],["INT","ints"]],
+      include:p => p.pos === "QB" || safeStat(p.stats,"passAtt") > 0 },
+    RUSH:{ label:"Rushing", columns:[["ATT","rushAtt"],["YDS","rushYds"],["TD","rushTD"]],
+      include:p => ["RB","QB"].includes(p.pos) || safeStat(p.stats,"rushAtt") > 0 },
+    REC:{ label:"Receiving", columns:[["REC","rec"],["TGT","recTargets"],["YDS","recYds"],["TD","recTD"]],
+      include:p => ["WR","TE","RB"].includes(p.pos) || safeStat(p.stats,"recTargets") > 0 },
+    DEF:{ label:"Defense", columns:[["TKL","tackles"],["SACK","sacks"],["INT","defInts"]],
+      include:p => ["DL","EDGE","LB","CB","S"].includes(p.pos) },
+    KICK:{ label:"Kicking", columns:[["FG","fgMade"]], include:p => ["K","P"].includes(p.pos) },
+    PEN:{ label:"OL / Discipline", columns:[], include:p => p.pos === "OL" || safeStat(p.stats,"penalties") > 0 }
+  };
+  const category = categories[statsCat] || categories.PASS;
+  const columns = [["OVR","ovr"],["GP","games"], ...category.columns,
+    ["PEN","penalties"],["PEN YDS","penYds"],["PEN/G","penRate"],["PEN YDS/G","penYdsRate"]];
+  const teams = statsScope === "TEAM" ? [G.teams[G.userTeamId]] : G.teams;
+  const pool = teams.flatMap(team => team.roster
+    .filter(player => (statsScope === "TEAM" || player.squad === "ACTIVE") && category.include(player))
+    .map(player => ({player, team})));
+  const value = (entry, key) => {
+    const stats = entry.player.stats || {}, games = safeStat(stats,"games");
+    if (key === "ovr") return displayedOvr(entry.player);
+    if (key === "penRate") return games ? safeStat(stats,"penalties") / games : 0;
+    if (key === "penYdsRate") return games ? safeStat(stats,"penYds") / games : 0;
+    return safeStat(stats,key);
+  };
+  const sortColumn = columns.find(([label]) => label === statsSortKey) || columns[2] || columns[0];
+  pool.sort((a,b) => statsSortDirection * (value(a,sortColumn[1]) - value(b,sortColumn[1])) ||
+    String(a.player.name).localeCompare(String(b.player.name)));
+  const sortable = ["YDS","TD","INT","SACK","TKL","FG","PEN","PEN YDS","PEN/G","PEN YDS/G","OVR"];
+  const headers = columns.map(([label]) => `<th${label === sortColumn[0] ? ` aria-sort="${statsSortDirection < 0 ? "descending" : "ascending"}"` : ""}>${
+    sortable.includes(label) ? `<button class="secondary sm" onclick="sortLeagueStats('${label}')">${label}</button>` : label}</th>`).join("");
+  const rows = pool.map(entry => {
+    const player = entry.player;
+    const id = escapeGmText(JSON.stringify(String(player.id)));
+    return `<tr><td><button class="secondary sm" onclick="openPlayerModal(${id},${Number(entry.team.id)})">${escapeGmText(player.name)}</button></td>
+      <td>${escapeGmText(player.pos)}</td><td>${escapeGmText(entry.team.city)} ${escapeGmText(entry.team.name)}</td>${
+      columns.map(([,key]) => `<td>${key === "penRate" || key === "penYdsRate" ? value(entry,key).toFixed(1) : value(entry,key)}</td>`).join("")}</tr>`;
+  }).join("");
+  return `<div class="card"><div class="card-header"><span>${G.year} Season Statistics</span></div>
+    <div class="grid-2" style="margin-bottom:10px"><select aria-label="Statistics scope" onchange="statsScope=this.value;render()">
+      <option value="TEAM" ${statsScope === "TEAM" ? "selected" : ""}>My Team</option>
+      <option value="LEAGUE" ${statsScope === "LEAGUE" ? "selected" : ""}>League Leaders (32)</option></select>
+      <select aria-label="Statistics category" onchange="statsCat=this.value;render()">${Object.entries(categories).map(([key, item]) =>
+        `<option value="${key}" ${statsCat === key ? "selected" : ""}>${item.label}</option>`).join("")}</select></div>
+    <div style="overflow-x:auto"><table><thead><tr><th>Player</th><th>POS</th><th>Team</th>${headers}</tr></thead>
+      <tbody>${rows || `<tr><td colspan="${columns.length + 3}">No statistics recorded.</td></tr>`}</tbody></table></div></div>`;
+}
 
-  pool.forEach(p => ensureStats(p));
-  let filtered = [];
-  if (statsCat === "PASS") filtered = pool.filter(p => p.stats.passYds > 0 || p.pos === "QB").sort((a,b) => b.stats.passYds - a.stats.passYds);
-  else if (statsCat === "RUSH") filtered = pool.filter(p => p.stats.rushYds > 0).sort((a,b) => b.stats.rushYds - a.stats.rushYds);
-  else if (statsCat === "REC") filtered = pool.filter(p => p.stats.recYds > 0 || p.stats.rec > 0).sort((a,b) => b.stats.recYds - a.stats.recYds);
-  else if (statsCat === "DEF") filtered = pool.filter(p => (p.stats.tackles + p.stats.sacks + p.stats.defInts) > 0).sort((a,b) => (b.stats.sacks*3 + b.stats.defInts*4 + b.stats.tackles) - (a.stats.sacks*3 + a.stats.defInts*4 + a.stats.tackles));
-  else filtered = pool.filter(p => p.stats.penalties > 0).sort((a,b) => b.stats.penalties - a.stats.penalties);
-
-  const rows = filtered.slice(0, 35).map((p, i) => {
-    const s = p.stats;
-    let line = "";
-    if (statsCat === "PASS") {
-      const pct = s.passAtt ? Math.round((s.passCmp / s.passAtt) * 100) : 0;
-      line = `${s.passCmp}/${s.passAtt} • ${pct}% • ${s.passYds} YDS • ${s.passTD} TD • ${s.ints} INT`;
-    } else if (statsCat === "RUSH") line = `${s.rushAtt} ATT • ${s.rushYds} YDS • ${s.rushTD} TD`;
-    else if (statsCat === "REC") line = `${s.rec} REC/${s.recTargets} TGT • ${s.recYds} YDS • ${s.recTD} TD`;
-    else if (statsCat === "DEF") line = `${s.tackles} TKL • ${s.sacks} SCK • ${s.defInts} INT`;
-    else line = `${s.penalties} Flags • ${s.penYds} Yds`;
-
-    return `
-      <div class="row" onclick="jumpToPlayer(${p.teamId}, '${p.id}')" style="cursor:pointer">
-        <div>
-          <div><b>#${i+1} ${p.name}</b> <span class="badge">${p.pos}</span> ${statsScope === "LEAGUE" ? `<span class="sub-meta">(${p.teamName})</span>` : ""}</div>
-          <div class="sub-meta">GP: ${s.games} • OVR ${displayedOvr(p)}</div>
-        </div>
-        <div style="text-align:right;font-weight:700;font-size:12px;color:var(--accent)">${line}</div>
-      </div>`;
-  }).join("") || `<div style="color:var(--muted);font-size:12px">No stats recorded yet—simulate a week to generate box scores!</div>`;
-
-  return `
-    <div class="card">
-      <div class="card-header"><span>${G.year} Season Statistics</span></div>
-      <div class="grid-2" style="margin-bottom:10px">
-        <select onchange="statsScope=this.value;render()">
-          <option value="TEAM" ${statsScope==="TEAM"?"selected":""}>My Team</option>
-          <option value="LEAGUE" ${statsScope==="LEAGUE"?"selected":""}>League Leaders (32)</option>
-        </select>
-        <select onchange="statsCat=this.value;render()">
-          <option value="PASS" ${statsCat==="PASS"?"selected":""}>Passing</option>
-          <option value="RUSH" ${statsCat==="RUSH"?"selected":""}>Rushing</option>
-          <option value="REC" ${statsCat==="REC"?"selected":""}>Receiving</option>
-          <option value="DEF" ${statsCat==="DEF"?"selected":""}>Defense</option>
-          <option value="PEN" ${statsCat==="PEN"?"selected":""}>Penalties</option>
-        </select>
-      </div>
-      ${rows}
-    </div>
-  `;
+function sortLeagueStats(key) {
+  if (statsSortKey === key) statsSortDirection *= -1;
+  else { statsSortKey = key; statsSortDirection = -1; }
+  render();
 }
 
 function viewLeague() {
@@ -2070,20 +2121,95 @@ function closeModal(e) {
   }
 }
 
-function openPlayerModal(playerId) {
-  const t = G.teams[G.userTeamId];
+function safeStat(stats, key) {
+  return stats && Number.isFinite(stats[key]) ? stats[key] : 0;
+}
+
+function playerStatColumns(pos) {
+  if (pos === "QB") return [["CMP","passCmp"],["ATT","passAtt"],["YDS","passYds"],["TD","passTD"],["INT","ints"]];
+  if (pos === "RB") return [["ATT","rushAtt"],["YDS","rushYds"],["TD","rushTD"],["REC","rec"],["REC YDS","recYds"]];
+  if (["WR","TE"].includes(pos)) return [["REC","rec"],["TGT","recTargets"],["YDS","recYds"],["TD","recTD"]];
+  if (["DL","EDGE","LB","CB","S"].includes(pos)) return [["TKL","tackles"],["SACK","sacks"],["INT","defInts"]];
+  if (["K","P"].includes(pos)) return [["FG","fgMade"]];
+  return [];
+}
+
+function playerStatsTable(player, team) {
+  const history = Array.isArray(player.seasonStatHistory) ? player.seasonStatHistory.slice() : [];
+  const current = ensureStats(player);
+  if (!history.some(entry => entry.year === G.year)) {
+    const teams = player.seasonStatTeams || [];
+    history.push({year:G.year, team:player.seasonStatTeamsIncomplete ? "Unknown" : teams.length > 1 ? "Multiple teams" :
+      teams[0] || `${team.city} ${team.name}`, stats:current});
+  }
+  const career = { ...ensureCareerStats(player) };
+  if (player.careerStatsLastAddedYear !== G.year)
+    PLAYER_STAT_KEYS.forEach(key => { career[key] = safeStat(career,key) + safeStat(current,key); });
+  const columns = playerStatColumns(player.pos);
+  const cells = stats => {
+    const games = safeStat(stats,"games"), penalties = safeStat(stats,"penalties"), yards = safeStat(stats,"penYds");
+    return `<td>${games}</td>${columns.map(([,key]) => `<td>${safeStat(stats,key)}</td>`).join("")}
+      <td>${penalties}</td><td>${yards}</td><td>${(games ? penalties / games : 0).toFixed(1)}</td><td>${(games ? yards / games : 0).toFixed(1)}</td>`;
+  };
+  return `<div class="card"><h4>Season statistics</h4><div style="overflow-x:auto"><table>
+    <thead><tr><th>Season</th><th>Team</th><th>GP</th>${columns.map(([label]) => `<th>${label}</th>`).join("")}
+      <th>PEN</th><th>PEN YDS</th><th>PEN/G</th><th>PEN YDS/G</th></tr></thead>
+    <tbody>${history.map(entry => `<tr><td>${escapeGmText(entry.year)}</td><td>${escapeGmText(entry.team || "Unknown")}</td>${cells(entry.stats)}</tr>`).join("")}</tbody>
+    <tfoot><tr style="font-weight:bold"><td colspan="2">Career</td>${cells(career)}</tr></tfoot></table></div></div>`;
+}
+
+function playerRatingsHtml(player, team) {
+  ensurePlayerBaselineRatings(player);
+  const settings = ensureSettingsDefaults(G);
+  const visible = !player.isMaskedSleeper && (settings.showExactOvr === "all" ||
+    (settings.showExactOvr === "own_roster" && team.id === G.userTeamId));
+  const keys = ["SPD","AGI","STR","STA","AWR", ...(settings.revealDurability ? ["DUR"] : []),
+    ...(DETAIL_POSITION_RATINGS[player.pos] || [])];
+  const injury = player.injury && player.injury.playingThrough ? player.injury : null;
+  const affected = injury && (injury.bodyArea === "lower_soft" || injury.bodyArea === "lower_impact"
+    ? ["SPD","AGI"] : injury.bodyArea === "upper" ? ["STR","THP","PBK","RBK"] : []);
+  const rows = keys.map(key => {
+    const rating = key === "DUR" && Number.isFinite(player.durability) ? player.durability : player.detailRatings[key];
+    const value = Math.max(40, Math.min(99, Math.round(rating)));
+    const delta = value - Math.round(player.baselineRatings[key]);
+    const dip = visible && injury && affected.includes(key) ? Math.min(value - 40, injury.gamePenalty || 3) : 0;
+    return `<div class="row"><span>${key}</span><span>${visible ? `${value} <span style="color:var(--${delta > 0 ? "green" : delta < 0 ? "red" : "muted"})">${delta > 0 ? "+" : ""}${delta}</span>${dip ? ` <span class="badge">Playing through -${dip}</span>` : ""}` : "Hidden"}</span></div>`;
+  }).join("");
+  const snaps = safeStat(player.stats,"snaps");
+  const games = Math.max(0, team.wins + team.losses);
+  const share = games ? Math.min(100, Math.round(snaps / (games * 65) * 100)) : 0;
+  return `<div class="card"><h4>Attributes</h4>${rows}<p>Season snaps: ${snaps} (${share}% estimated share)</p></div>`;
+}
+
+function playerLedgerHtml(player) {
+  const rows = getPlayerContractLedger(player,G);
+  const money = value => value === null ? "—" : fmtM(value);
+  return `<div class="card"><h4>Contract ledger</h4><p class="sub-meta">Future release values are estimates; void bonuses accelerate in the first void year.</p>
+    <div style="overflow-x:auto"><table><thead><tr><th>Year</th><th>Base Salary</th><th>Prorated Bonus</th><th>Total Cap Hit</th>
+      <th>Pre-June-1 Dead</th><th>Pre-June-1 Savings</th><th>Post-June-1 Dead</th><th>Post-June-1 Savings</th><th>Next-year Dead</th></tr></thead>
+    <tbody>${rows.map(row => `<tr><td>${row.year}${row.isVoidYear ? " (void)" : ""}</td><td>${money(row.baseSalary)}</td>
+      <td>${money(row.proratedBonus)}</td><td>${money(row.totalCapHit)}</td><td>${money(row.preJuneDead)}</td>
+      <td>${money(row.preJuneSavings)}</td><td>${money(row.postJuneDead)}</td><td>${money(row.postJuneSavings)}</td><td>${money(row.postJuneNext)}</td></tr>`).join("")}</tbody></table></div></div>`;
+}
+
+function openPlayerModal(playerId, teamId = G.userTeamId) {
+  const t = G.teams.find(team => team.id === teamId);
+  if (!t) return;
   const p = t.roster.find(x => x.id === playerId);
   if (!p) return;
-  const dead = getCutDeadCap(p);
+  const own = t.id === G.userTeamId;
+  const playerIdArgument = escapeGmText(JSON.stringify(String(p.id)));
+  const settings = ensureSettingsDefaults(G);
+  const ratingsVisible = !p.isMaskedSleeper && (settings.showExactOvr === "all" ||
+    (settings.showExactOvr === "own_roster" && own));
   const postJune1CutsRemaining = getPostJune1CutsRemaining(t);
   const existingVoidYears = p.contract.voidYears || 0;
   const minimumVoidYears = p.contract.yearsLeft === 1 && existingVoidYears === 0 ? 1 : 0;
-  const restructureTerms = getRestructureTerms(p, t, minimumVoidYears);
+  const restructureTerms = own ? getRestructureTerms(p, t, minimumVoidYears) : { reason:"Not your player." };
   const canDesignatePostJune1 = p.squad === "ACTIVE" &&
     (p.contract.yearsLeft > 1 || existingVoidYears > 0);
-  const incentives = p.contract.incentives || {};
-  const hasIncentives = (incentives.playingTime || 0) > 0 || (incentives.milestone || 0) > 0;
   ensurePlayerAccolades(p);
+  ensureStats(p);
 
   openModal(`
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
@@ -2091,55 +2217,41 @@ function openPlayerModal(playerId) {
       <span class="badge">${escapeGmText(p.pos)} • ${escapeGmText(p.squad)}</span>
     </div>
     <div class="grid-3" style="margin-bottom:10px">
-      <div class="stat-box"><div class="stat-lbl">OVR / POT</div><div class="stat-num">${displayedOvr(p)} / ${p.pot}</div></div>
-      <div class="stat-box"><div class="stat-lbl">Age</div><div class="stat-num">${p.age}</div></div>
-      <div class="stat-box"><div class="stat-lbl">Penalties</div><div class="stat-num">${p.stats.penalties} (${p.stats.penYds}y)</div></div>
+      <div class="stat-box"><div class="stat-lbl">OVR / POT</div><div class="stat-num">${displayedOvr(p)} / ${ratingsVisible ? p.pot : "?"}</div></div>
+      <div class="stat-box"><div class="stat-lbl">Age</div><div class="stat-num">${escapeGmText(p.age)}</div></div>
+      <div class="stat-box"><div class="stat-lbl">Penalties</div><div class="stat-num">${safeStat(p.stats,"penalties")} (${safeStat(p.stats,"penYds")}y)</div></div>
     </div>
     ${G.settings.showExactOvr === "all" && !p.isMaskedSleeper && getEffectiveOvr(p) !== p.ovr ? `<p>Effective OVR this season: ${getEffectiveOvr(p)} (base ${p.ovr})</p>` : ""}
     ${visiblePlayerTraits(p.traits).length ? `<p>Traits: ${visiblePlayerTraits(p.traits).map(escapeGmText).join(", ")}</p>` : ""}
-    ${G.settings.revealDurability ? `<p>Durability: ${p.durability}</p>` : ""}
+    ${G.settings.revealDurability && ratingsVisible ? `<p>Durability: ${p.durability}</p>` : ""}
     ${G.settings.revealMotivation && p.motivationArchetype ? `<p>Motivation: ${escapeGmText(p.motivationArchetype)}</p>` : ""}
     <div class="card"><b>Career Accolades</b><p>MVP ${p.mvps} | OPOY ${p.opoys} | DPOY ${p.dpoys} | OROY ${p.oroys} | DROY ${p.droys} | CPOY ${p.cpoys}</p>
       <p>First All-League ${p.allLeagueFirst} | Second All-League ${p.allLeagueSecond} | All-Star ${p.allStarSelections} | Championships ${p.championships}</p></div>
-    <div class="card" style="background:var(--card-alt)">
-      <div class="row"><span>Years Remaining</span><b>${p.contract.yearsLeft} yrs</b></div>
-      ${existingVoidYears ? `<div class="row"><span>Void Years</span><b>${existingVoidYears}</b></div>` : ""}
-      <div class="row"><span>Base Salary</span><b>${fmtM(p.contract.baseSalary)}</b></div>
-      <div class="row"><span>Roster / Workout Bonuses</span><b>${fmtM(p.contract.rosterBonus || 0)} / ${fmtM(p.contract.workoutBonus || 0)}</b></div>
-      <div class="row"><span>Prorated Signing Bonus</span><b>${fmtM(p.contract.proratedBonus)}/yr</b></div>
-      ${p.contract.guaranteedBaseYears ? `<div class="row"><span>Guaranteed Base Years</span><b>${p.contract.guaranteedBaseYears}</b></div>` : ""}
-      <div class="row"><span>Total Cap Hit</span><b>${fmtM(getPlayerContractCapHit(p))}</b></div>
-      ${hasIncentives ? `<div class="row"><span>Conditional Incentives</span><span>${fmtM(incentives.playingTime || 0)} for 14 games • ${fmtM(incentives.milestone || 0)} for ${getMilestoneDescription(p)}</span></div>` : ""}
-      <div class="row"><span>Standard Cut Dead Cap</span><span style="color:var(--red)">${fmtM(dead.totalAccel)} (Saves ${fmtM(dead.netSavingsNow)})</span></div>
-      ${canDesignatePostJune1 ? `<div class="row"><span>Post-June 1 Cut Split (${postJune1CutsRemaining}/2 remaining)</span><span>${fmtM(dead.postJuneNow)} now / ${fmtM(dead.postJuneNext)} next yr</span></div>` : ""}
-    </div>
-        <div class="card" style="background:var(--card-alt);font-size:12px">
-      <b>${G.year} Stats (${ensureStats(p).games} GP):</b>
-      ${p.pos==="QB" ? ` ${p.stats.passYds} Pass Yds, ${p.stats.passTD} TD, ${p.stats.ints} INT` : ""}
-      ${["RB","WR","TE","QB"].includes(p.pos) && (p.stats.rushYds||p.stats.recYds) ? ` ${p.stats.rushYds} Rush Yds (${p.stats.rushTD} TD) • ${p.stats.rec} Rec, ${p.stats.recYds} Yds (${p.stats.recTD} TD)` : ""}
-      ${["DL","LB","CB","S"].includes(p.pos) ? ` ${p.stats.tackles} Tkl, ${p.stats.sacks} Sck, ${p.stats.defInts} INT` : ""}
-      ${["OL","K","P","LS"].includes(p.pos) ? ` ${p.stats.penalties} Penalties (${p.stats.penYds} yds)` : ""}
-    </div>
+    ${playerRatingsHtml(p,t)}
+    ${playerStatsTable(p,t)}
+    ${playerLedgerHtml(p)}
 
     <div style="display:flex;flex-direction:column;gap:8px">
+      ${own ? `
       ${p.squad === "ROOKIE" && G.offseasonStage === "FINAL_ROSTER"
-        ? `<button class="success" onclick="assignDraftedRookie('${p.id}', 'ACTIVE')">Assign to 53-Man Active Roster</button>
-           <button class="secondary" onclick="assignDraftedRookie('${p.id}', 'PS')">Assign to 16-Man Practice Squad</button>`
+        ? `<button class="success" onclick="assignDraftedRookie(${playerIdArgument}, 'ACTIVE')">Assign to 53-Man Active Roster</button>
+           <button class="secondary" onclick="assignDraftedRookie(${playerIdArgument}, 'PS')">Assign to 16-Man Practice Squad</button>`
         : p.squad === "ROOKIE"
           ? `<p class="sub-meta">This drafted player remains on the offseason roster until the final roster period.</p>`
         : p.onIR ? `<p class="sub-meta">Activate this player from IR in the injury report.</p>`
-        : `<button class="secondary" onclick="toggleSquad('${p.id}')">
+        : `<button class="secondary" onclick="toggleSquad(${playerIdArgument})">
             ${p.squad === "PS" ? "Promote to 53-Man Active Roster" : "Demote to 16-Man Practice Squad"}
           </button>`}
       ${!restructureTerms.reason ? `<label>Additional void years
         <input id="restructureVoidYears" type="number" min="${minimumVoidYears}" max="${4 - existingVoidYears}" step="1" value="${minimumVoidYears}">
-        </label><button class="success" onclick="submitPlayerRestructure('${p.id}')">Restructure Base / Roster Bonus</button>` : ""}
+        </label><button class="success" onclick="submitPlayerRestructure(${playerIdArgument})">Restructure Base / Roster Bonus</button>` : ""}
       ${G.phase === "CONTRACT_DECISIONS" && p.squad === "ACTIVE" && !p.pendingContract && !p.pendingRelease
-        ? `<button class="secondary" onclick="openFreeAgentNegotiationModal('${p.id}', true)">Negotiate Extension</button>` : ""}
+        ? `<button class="secondary" onclick="openFreeAgentNegotiationModal(${playerIdArgument}, true)">Negotiate Extension</button>` : ""}
       ${p.squad === "ACTIVE" && isTradeWindowOpen()
-        ? `<button class="secondary" onclick="openPlayerTradeModal('${p.id}')">Propose Player Trade</button>` : ""}
-      <button class="danger" onclick="cutPlayer('${p.id}', false)">Release Player (Standard Cut)</button>
-      ${canDesignatePostJune1 ? `<button class="secondary" ${postJune1CutsRemaining === 0 ? "disabled" : ""} onclick="cutPlayer('${p.id}', true)">Designate Post-June 1 Cut (${postJune1CutsRemaining}/2 remaining)</button>` : ""}
+        ? `<button class="secondary" onclick="openPlayerTradeModal(${playerIdArgument})">Propose Player Trade</button>` : ""}
+      <button class="danger" onclick="cutPlayer(${playerIdArgument}, false)">Release Player (Standard Cut)</button>
+      ${canDesignatePostJune1 ? `<button class="secondary" ${postJune1CutsRemaining === 0 ? "disabled" : ""} onclick="cutPlayer(${playerIdArgument}, true)">Designate Post-June 1 Cut (${postJune1CutsRemaining}/2 remaining)</button>` : ""}
+      ` : ""}
       <button class="secondary" onclick="closeModal()">Close</button>
     </div>
   `);

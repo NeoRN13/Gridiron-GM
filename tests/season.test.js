@@ -4,6 +4,177 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 
+test("detailed rating baselines survive backfill and snap checkpoints are idempotent", async () => {
+  const context = await createGame();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    const team = G.teams[G.userTeamId], player = team.roster.find(p => p.pos === "QB");
+    const baseline = player.baselineRatings.SAC;
+    player.detailRatings.SAC += 2;
+    ensureBaselineRatings(G);
+    const retained = player.baselineRatings.SAC;
+    delete player.baselineRatings;
+    ensureBaselineRatings(G);
+    const backfilled = player.baselineRatings.SAC;
+    player.age = 23; player.squad = "ACTIVE"; player.stats.snaps = 390;
+    team.wins = 6; team.losses = 0;
+    applySnapDevelopment(G, 6);
+    const after = player.detailRatings.SAC;
+    applySnapDevelopment(G, 6);
+    return JSON.stringify({baseline, retained, backfilled, after, repeated:player.detailRatings.SAC});
+  })()`, context));
+  assert.equal(result.retained, result.baseline);
+  assert.equal(result.backfilled, result.baseline + 2);
+  assert.equal(result.after, result.backfilled + 1);
+  assert.equal(result.repeated, result.after);
+});
+
+test("camp and snap checkpoints develop active young players without growing benched veterans", async () => {
+  const context = await createGame();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    const team = G.teams[G.userTeamId], player = team.roster.find(p => p.pos === "QB");
+    const veteran = team.roster.find(p => p.pos === "RB");
+    player.age = 23; player.detailRatings.SAC = 70; player.baselineRatings.SAC = 70;
+    veteran.age = 34; veteran.squad = "PS"; veteran.detailRatings.CAR = 70;
+    G.phase = "OFFSEASON"; G.offseasonStage = "POST_DRAFT";
+    runSummerCamp();
+    const camp = player.detailRatings.SAC;
+    player.stats.snaps = 390; team.wins = 6; team.losses = 0;
+    applySnapDevelopment(G,6);
+    player.stats.snaps = 780; team.wins = 12;
+    applySnapDevelopment(G,12);
+    return JSON.stringify({camp, after:player.detailRatings.SAC, baseline:player.baselineRatings.SAC,
+      veteran:veteran.detailRatings.CAR});
+  })()`, context));
+  assert.equal(result.camp, 71);
+  assert.equal(result.after, 73);
+  assert.equal(result.baseline, 70);
+  assert.equal(result.veteran, 70);
+});
+
+test("offseason progression updates detailed attributes without changing their baseline", async () => {
+  const context = await createGame();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    const team = G.teams[G.userTeamId], player = team.roster.find(p => p.pos === "QB");
+    player.age = 23; player.ovr = 65; player.pot = 90; player.truePotential = 90;
+    player.technique = 65; player.awareness = 65; player.stats.games = 17;
+    player.detailRatings.SAC = 70; player.baselineRatings.SAC = 70;
+    team.wins = 17; team.losses = 0;
+    delete player.progressionBaseline;
+    runPlayerProgression(player, team, G.year, new Set(), () => 0.99);
+    return JSON.stringify({current:player.detailRatings.SAC, baseline:player.baselineRatings.SAC});
+  })()`, context));
+  assert.ok(result.current > result.baseline);
+  assert.equal(result.baseline, 70);
+});
+
+test("season history records career accumulation once without inventing past seasons", async () => {
+  const context = await createGame();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    const player = G.teams[G.userTeamId].roster[0];
+    player.careerStats.games = 20;
+    player.stats.games = 3; player.stats.penalties = 2;
+    player.seasonStatTeams = ["First fictional club", "Second fictional club"];
+    addCurrentSeasonToCareer(player, G.year); addCurrentSeasonToCareer(player, G.year);
+    return JSON.stringify({history:player.seasonStatHistory, games:player.careerStats.games});
+  })()`, context));
+  assert.equal(result.history.length, 1);
+  assert.equal(result.history[0].team, "Multiple teams");
+  assert.equal(result.history[0].stats.penalties, 2);
+  assert.equal(result.games, 23);
+});
+
+test("contract ledger matches current cuts and projects scheduled and void years", async () => {
+  const context = await createGame();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    const player = G.teams[G.userTeamId].roster[0];
+    player.contract = {yearsLeft:2, voidYears:2, baseSalary:10, baseSalarySchedule:[10,12],
+      proratedBonus:2, bonusProrationSchedule:[2,2,2,1], guaranteedBaseYears:1,
+      rosterBonus:1, workoutBonus:0};
+    return JSON.stringify({ledger:getPlayerContractLedger(player,G), cut:getCutDeadCap(player)});
+  })()`, context));
+  assert.equal(result.ledger.length, 4);
+  assert.equal(result.ledger[0].totalCapHit, 13);
+  assert.equal(result.ledger[0].preJuneDead, result.cut.totalAccel);
+  assert.equal(result.ledger[0].postJuneDead, result.cut.postJuneNow);
+  assert.equal(result.ledger[1].baseSalary, 12);
+  assert.equal(result.ledger[2].isVoidYear, true);
+  assert.equal(result.ledger[2].totalCapHit, 3);
+  assert.equal(result.ledger[3].totalCapHit, 0);
+});
+
+test("navigation exposes the grouped menu and five quick actions", async () => {
+  const context = await createGame();
+  const menu = vm.runInContext("navigationMenuHtml()", context);
+  const dock = vm.runInContext("quickNavigationHtml()", context);
+  for (const label of ["Team", "Transactions", "League & History", "System", "Staff & Facilities",
+    "GM Handbook / FAQ", "Patch Notes"]) assert.ok(menu.includes(label));
+  assert.equal((dock.match(/<button/g) || []).length, 5);
+  for (const label of ["Hub", "Roster", "Depth Chart", "Cap / Contracts", "Advance Week"])
+    assert.ok(dock.includes(label));
+  assert.doesNotMatch(dock, /Trade Hub|Free Agents/);
+  vm.runInContext("render()", context);
+});
+
+test("player details gate ratings and show safe season penalty rates", async () => {
+  const context = await createGame();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    const team = G.teams[G.userTeamId], player = team.roster.find(p => p.pos === "QB");
+    G.settings.showExactOvr = "all"; G.settings.revealDurability = false;
+    player.stats.games = 0; player.stats.penalties = 2; player.stats.penYds = 15;
+    player.injury = {playingThrough:true, bodyArea:"lower_soft", gamePenalty:3};
+    openPlayerModal(player.id);
+    const hidden = document.getElementById("modalContent").innerHTML;
+    G.settings.revealDurability = true;
+    openPlayerModal(player.id);
+    const visible = document.getElementById("modalContent").innerHTML;
+    G.settings.showExactOvr = "foggy";
+    openPlayerModal(player.id);
+    return JSON.stringify({hidden, visible, fog:document.getElementById("modalContent").innerHTML});
+  })()`, context));
+  for (const label of ["SPD", "AGI", "STR", "STA", "AWR", "THP", "SAC", "MAC", "DAC"])
+    assert.ok(result.hidden.includes(`<span>${label}</span>`));
+  assert.doesNotMatch(result.hidden, /<span>DUR<\/span>|NaN|Infinity/);
+  assert.match(result.hidden, /Playing through -3/);
+  assert.match(result.hidden, /<td>0\.0<\/td><td>0\.0<\/td>/);
+  assert.match(result.visible, /<span>DUR<\/span>/);
+  assert.match(result.fog, /<span>SPD<\/span><span>Hidden<\/span>/);
+});
+
+test("statistics tables sort discipline and safely link players with zero games", async () => {
+  const context = await createGame();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    const players = G.teams[G.userTeamId].roster.filter(p => p.pos === "OL");
+    players.forEach(p => { p.stats.games = 0; p.stats.penalties = 0; p.stats.penYds = 0; });
+    players[0].name = "<First>"; players[0].stats.penalties = 3;
+    players[1].name = "Second"; players[1].stats.penalties = 1;
+    statsCat = "PEN"; statsSortKey = "PEN"; statsSortDirection = -1;
+    const descending = viewStats();
+    statsSortDirection = 1;
+    const ascending = viewStats();
+    statsCat = "KICK";
+    return JSON.stringify({descending, ascending, kicking:viewStats()});
+  })()`, context));
+  assert.match(result.descending, /<table>/);
+  assert.match(result.descending, /PEN YDS\/G/);
+  assert.match(result.descending, /&lt;First&gt;/);
+  assert.ok(result.descending.indexOf("&lt;First&gt;") < result.descending.indexOf("Second"));
+  assert.ok(result.ascending.indexOf("&lt;First&gt;") > result.ascending.indexOf("Second"));
+  assert.doesNotMatch(result.descending, /NaN|Infinity/);
+  assert.match(result.descending, /openPlayerModal/);
+  assert.match(result.kicking, /Kicking/);
+});
+
+test("new player and statistics views retain fictional league identities", async () => {
+  const context = await createGame();
+  const html = vm.runInContext(`(() => {
+    const player = G.teams[G.userTeamId].roster[0];
+    openPlayerModal(player.id);
+    statsScope = "LEAGUE";
+    return document.getElementById("modalContent").innerHTML + viewStats();
+  })()`, context);
+  assert.doesNotMatch(html, /\b(?:Cardinals|Falcons|Ravens|Bills|Panthers|Bears|Bengals|Browns|Cowboys|Broncos|Lions|Packers|Texans|Colts|Jaguars|Chiefs|Raiders|Chargers|Rams|Dolphins|Vikings|Patriots|Saints|Giants|Jets|Eagles|Steelers|49ers|Seahawks|Buccaneers|Titans|Commanders|Tom Brady|Patrick Mahomes|Jerry Rice)\b/i);
+});
+
 test("new league has calibrated payroll, unique fictional players, and an idempotent initial market", async () => {
   const context = await createGame();
   const result = JSON.parse(vm.runInContext(`(() => {
