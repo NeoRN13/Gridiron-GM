@@ -183,6 +183,8 @@ test("restructures pay cash, conserve proration, and are limited to once per lea
   assert.equal(run("restructureContract(player.id)"), true);
   assert.equal(run("player.contract.baseSalary"), 1.1);
   assert.equal(run("team.cash"), 41.1);
+  assert.equal(run("team.playerCashPayments[0].category"), "restructureBonus");
+  assert.equal(run("team.playerCashPayments[0].amountDollars"), 8900000);
   assert.equal(run("getRemainingProratedBonus(player.contract)"), 14.9);
   assert.equal(run("getCutDeadCap(player).postJuneNow"), 2.8);
   assert.equal(run("getCutDeadCap(player).postJuneNext"), 12.1);
@@ -193,6 +195,7 @@ test("restructures pay cash, conserve proration, and are limited to once per lea
   await run("saveWriteQueue");
   await run("loadSaveSlot(1)");
   run("team = G.teams[G.userTeamId]; player = team.roster[0]");
+  assert.equal(run("team.playerCashPayments[0].amountDollars"), 8900000);
   assert.throws(() => run("restructureContract(player.id)"), /already been restructured/);
   run("beginContractDecisions(); processSeasonRolloverAndCap()");
   assert.equal(run("player.restructuredThisYear"), false);
@@ -291,9 +294,53 @@ test("early extensions preserve old proration and can add void years", async () 
   assert.equal(run("player.pendingContract.voidYears"), 1);
   assert.equal(run("player.pendingContract.proratedBonus"), 2.8);
   assert.equal(run("getRemainingProratedBonus(player.pendingContract)"), 12.2);
+  assert.equal(run("team.playerCashPayments.find(p => p.category === 'signingBonus').amountDollars"), 5000000);
   run("processSeasonRolloverAndCap()");
   assert.equal(run("player.contract.yearsLeft"), 4);
   assert.equal(run("getRemainingProratedBonus(player.contract)"), 12.2);
+});
+
+test("rolling guarantees vest a year ahead and are paid and charged on a cut", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  run(`globalThis.team = G.teams[G.userTeamId]; globalThis.player = team.roster[0];
+    team.roster = [player]; team.cash = 50; team.deadCapCurrent = 0; team.deadCapNext = 0;
+    player.age = 23; player.squad = 'ACTIVE';
+    player.contract = {yearsLeft:4,originalYears:4,baseSalary:5,proratedBonus:1,
+      rollingGuarantee:true,guaranteedBaseYears:2};`);
+  assert.equal(run("getCutDeadCap(player).totalAccel"), 14);
+  assert.equal(run("getCutDeadCap(player).postJuneNow"), 11);
+  assert.equal(run("getCutDeadCap(player).postJuneNext"), 3);
+  run("beginContractDecisions(); processSeasonRolloverAndCap()");
+  assert.equal(run("player.contract.yearsLeft"), 3);
+  assert.equal(run("player.contract.guaranteedBaseYears"), 2);
+  const cash = run("team.cash");
+  assert.equal(run("cutPlayer(player.id, true)"), true);
+  assert.ok(Math.abs(run("team.cash") - (cash - 10)) < 0.00001);
+  assert.equal(run("team.playerCashPayments.find(p => p.category === 'guaranteedBase').amountDollars"), 10000000);
+  assert.equal(run("team.deadCapCurrent"), 11);
+  assert.equal(run("team.deadCapNext"), 2);
+});
+
+test("rolling guarantees require multiple years and cannot be stripped by extension", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  run(`globalThis.team = G.teams[G.userTeamId]; globalThis.player = team.roster[0];
+    team.roster = [player]; team.cash = 50; player.age = 23; player.squad = 'ACTIVE';
+    player.contract = {yearsLeft:2,originalYears:2,baseSalary:5,proratedBonus:1,
+      rollingGuarantee:true,guaranteedBaseYears:2};
+    beginContractDecisions();
+    globalThis.offer = {years:1,baseSalary:5000,signingBonus:0,playingTimeBonus:0,milestoneBonus:0,rollingGuarantee:true};`);
+  assert.match(run("evaluateFreeAgentOffer(player, team, offer).reason"), /multi-year/);
+  run("offer.years = 2; offer.baseSalary = 4");
+  assert.match(run("evaluateFreeAgentOffer(player, team, offer).reason"), /vested future/);
+  run("offer.baseSalary = 5000");
+  assert.equal(run("signFreeAgent(player.id, offer).accepted"), true);
+  assert.equal(run("player.pendingContract.guaranteedBaseYears"), 2);
+  assert.equal(run("player.pendingContract.rollingGuarantee"), true);
+  run("delete player.pendingContract; offer.rollingGuarantee = false");
+  assert.equal(run("signFreeAgent(player.id, offer).accepted"), true);
+  assert.equal(run("player.pendingContract.guaranteedBaseYears"), 1);
 });
 
 test("post-June 1 designations split bonus, persist, and reset once at rollover", async () => {

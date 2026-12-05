@@ -737,6 +737,7 @@ function updateNegotiationPreview(playerId) {
     playingTimeBonus: Number(document.getElementById("negPlayingBonus").value),
     milestoneBonus: Number(document.getElementById("negMilestoneBonus").value),
     voidYears: Number(document.getElementById("negVoidYears").value || 0),
+    rollingGuarantee: Boolean(document.getElementById("negRollingGuarantee").checked),
     autoRestructureClause: Boolean(clause.checked)
   }));
 }
@@ -850,6 +851,7 @@ function openFreeAgentNegotiationModal(playerId, isExpiringPlayer = false) {
       <label>Milestone incentive / year (M)<input id="negMilestoneBonus" type="number" min="0" step="0.1" value="${ask.milestoneBonus.toFixed(1)}" oninput="updateNegotiationPreview('${player.id}')"></label>
     </div>
     <label><input id="negAutoRestructure" type="checkbox" onchange="updateNegotiationPreview('${player.id}')"> Unilateral auto-restructure clause (Team Loyal, 90+ OVR, extension of at least 3 years)</label>
+    <label><input id="negRollingGuarantee" type="checkbox" onchange="updateNegotiationPreview('${player.id}')"> Rolling guarantee (multi-year contracts)</label>
     <div class="card" style="background:var(--card-alt)">
       <div class="card-header"><span>Cap and Positional Value Preview</span></div>
       <div class="row"><span>Available cap before offer</span><b id="negCapBefore">${fmtM(preview.capBefore)}</b></div>
@@ -876,6 +878,7 @@ function submitFreeAgentOffer(playerId) {
     playingTimeBonus: Number(document.getElementById("negPlayingBonus").value),
     milestoneBonus: Number(document.getElementById("negMilestoneBonus").value),
     voidYears: Number(document.getElementById("negVoidYears").value || 0),
+    rollingGuarantee: Boolean(document.getElementById("negRollingGuarantee").checked),
     autoRestructureClause: Boolean(document.getElementById("negAutoRestructure").checked)
   };
   const response = signFreeAgent(playerId, offer);
@@ -1475,6 +1478,7 @@ function openPlayerModal(playerId) {
       ${existingVoidYears ? `<div class="row"><span>Void Years</span><b>${existingVoidYears}</b></div>` : ""}
       <div class="row"><span>Base Salary</span><b>${fmtM(p.contract.baseSalary)}</b></div>
       <div class="row"><span>Prorated Signing Bonus</span><b>${fmtM(p.contract.proratedBonus)}/yr</b></div>
+      ${p.contract.guaranteedBaseYears ? `<div class="row"><span>Guaranteed Base Years</span><b>${p.contract.guaranteedBaseYears}</b></div>` : ""}
       <div class="row"><span>Total Cap Hit</span><b>${fmtM(p.contract.baseSalary + p.contract.proratedBonus)}</b></div>
       ${hasIncentives ? `<div class="row"><span>Conditional Incentives</span><span>${fmtM(incentives.playingTime || 0)} for 14 games • ${fmtM(incentives.milestone || 0)} for ${getMilestoneDescription(p)}</span></div>` : ""}
       <div class="row"><span>Standard Cut Dead Cap</span><span style="color:var(--red)">${fmtM(dead.totalAccel)} (Saves ${fmtM(dead.netSavingsNow)})</span></div>

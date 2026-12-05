@@ -20,6 +20,8 @@ Restructures and negotiated contracts may add up to four void years. A one-year 
 
 Players may have the Team Loyal or Mercenary trait. An original-team draft pick can earn Team Loyal when re-signing, unless they are a Mercenary. A re-signing offer of at least three years can include an auto-restructure clause only for a Team Loyal player rated at least 90 without the Mercenary trait. CPU teams prioritize existing clauses when restructuring over-cap rosters and only do so when the bonus is affordable; other restructures are treated as mutually agreed.
 
+Multi-year offers can include a rolling guarantee: the current and next active year's base salaries are vested, and each offseason the next year vests. Vested base pay is charged and paid on release; existing vested future base must be preserved in an extension. Explicit signing, restructure, incentive, and guaranteed-base payouts are recorded separately from cap charges.
+
 ## Franchise schema v2
 
 New franchises use `SCHEMA_VERSION = 2`. Saves from older schemas are discarded when save slots are read; valid v2 saves are preserved. Teams now store offensive/defensive schemes, owner preferences and staff budgets, expanded coaching/medical/scouting staff, and per-team scouting reports. Annual front-office cost includes staff salaries and the scouting budget. Players and prospects share position archetypes, upgrade buckets, XP, hidden traits, and an explicit injury state. Scouting progress, combine access, interviews, and qualitative reports are team-specific rather than stored on the shared prospect.
