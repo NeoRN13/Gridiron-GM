@@ -17,6 +17,7 @@ let newSaveSlotId = 1;
 let pendingConfirmationAction = null;
 let staffMarketFilter = "ALL";
 let playerShopOffers = [];
+let playerShopPlayerId = null;
 let newGameSettings = ensureSettingsDefaults({ settings:{} });
 
 if (typeof document.addEventListener === "function") {
@@ -36,6 +37,19 @@ if (typeof document.addEventListener === "function") {
 
 function displayedOvr(player) {
   return getDisplayedPlayerOvr(player, G.userTeamId, ensureSettingsDefaults(G));
+}
+
+function displayedPot(player, teamId) {
+  const settings = ensureSettingsDefaults(G);
+  return !player.isMaskedSleeper && (settings.showExactOvr === "all" ||
+    (settings.showExactOvr === "own_roster" && teamId === G.userTeamId)) ? player.pot : "?";
+}
+
+function playerInjuryBadge(player) {
+  if (player.onIR) return `<span class="badge">IR</span>`;
+  const injury = player.injury;
+  if (!injury || (injury.weeksRemaining <= 0 && injury.seasonEndingYear !== G.year)) return "";
+  return `<span class="badge">${injury.playingThrough ? "Q" : "OUT"}</span>`;
 }
 
 function visiblePlayerTraits(traits) {
@@ -693,7 +707,7 @@ function viewInjuryReport(team) {
       const injury = player.injury;
       const details = injury ? `${escapeGmText(injury.type)} • ${escapeGmText(injury.bodyArea)} • ${injury.weeksRemaining} week(s) • ${injury.playingThrough ? "Playing Through" : "Out"}` : "IR";
       const control = team.id !== G.userTeamId ? "" : player.onIR
-        ? `<button class="sm secondary" onclick="changePlayerIR('${player.id}', false)">Activate from IR</button>`
+        ? `<button class="sm secondary" ${canActivatePlayerFromIR(team, player) ? "" : "disabled"} onclick="changePlayerIR('${player.id}', false)">Activate from IR</button>`
         : injury && injury.weeksRemaining >= 4
           ? `<button class="sm secondary" onclick="changePlayerIR('${player.id}', true)">Place on IR</button>` : "";
       return `<div class="row"><span><b>${player.pos} ${escapeGmText(player.name)}</b> ${player.onIR ? `<span class="badge">IR ${player.irWeeksElapsed} weeks</span>` : ""}<br><span class="sub-meta">${details}</span></span>${control}</div>`;
@@ -963,7 +977,7 @@ function viewRoster() {
               <div>
                 <span class="badge">${p.pos}</span>
                 ${p.squad === "PS" ? `<span class="badge ps">PS</span>` : ""}
-                ${p.onIR ? `<span class="badge">IR</span>` : ""}
+                ${playerInjuryBadge(p)}
                 ${p.squad === "ROOKIE" ? `<span class="badge rookie">ROOKIE</span>` : ""}
                 ${visiblePlayerTraits(p.traits).filter(trait => ["Injury Prone", "Ironbody"].includes(trait))
                   .map(trait => `<span class="badge">${trait}</span>`).join("")}
@@ -1994,6 +2008,7 @@ function shopUserPlayer(playerId) {
   const team = G.teams[G.userTeamId], player = team.roster.find(candidate =>
     candidate.id === playerId && candidate.squad === "ACTIVE" && !candidate.onIR);
   if (!player) return;
+  playerShopPlayerId = player.id;
   playerShopOffers = [];
   for (const partner of G.teams.filter(candidate => candidate.id !== team.id)) {
     const outgoing = { players:[player], picks:[] };
@@ -2009,10 +2024,26 @@ function shopUserPlayer(playerId) {
     if (incoming) playerShopOffers.push({ partnerId:partner.id, outgoing, incoming });
     if (playerShopOffers.length === 4) break;
   }
+  renderPlayerShopOffers();
+}
+
+function renderPlayerShopOffers() {
+  const team = G.teams[G.userTeamId];
+  const player = team.roster.find(candidate => candidate.id === playerShopPlayerId);
+  if (!player) return;
   openModal(`<h3>Shop ${escapeGmText(player.name)}</h3>
     ${playerShopOffers.map((offer, index) => {
       const partner = G.teams[offer.partnerId];
-      return `<div class="row"><span>${escapeGmText(partner.city)} ${escapeGmText(partner.name)} offers ${tradeAssetsText(offer.incoming)}</span>
+      const players = offer.incoming.players.map(candidate => {
+        const id = escapeGmText(JSON.stringify(String(candidate.id)));
+        return `<div><button class="sm secondary" onclick="openPlayerModal(${id}, ${partner.id}, true)">${escapeGmText(candidate.name)}</button>
+          ${escapeGmText(candidate.pos)} • Age ${escapeGmText(candidate.age)} • OVR ${escapeGmText(displayedOvr(candidate))}
+          • POT ${escapeGmText(displayedPot(candidate, partner.id))} • ${escapeGmText(candidate.contract.yearsLeft)} years
+          • Cap ${escapeGmText(fmtM(getPlayerContractCapHit(candidate)))}</div>`;
+      }).join("");
+      const picks = offer.incoming.picks.map(pick =>
+        `${escapeGmText(pick.year)} round ${escapeGmText(pick.round)} pick ${escapeGmText(pick.pick)}`).join(", ");
+      return `<div class="row"><span>${escapeGmText(partner.city)} ${escapeGmText(partner.name)} offers ${players}${picks ? `<div>${picks}</div>` : ""}</span>
         <button class="sm" onclick="acceptPlayerShopOffer(${index})">Accept Offer</button></div>`;
     }).join("") || "<p>No qualifying offers are available.</p>"}
     <button class="secondary" onclick="closeModal()">Close</button>`);
@@ -2029,15 +2060,19 @@ function viewDepthChart() {
   ensureTeamGameplayState(team);
   const profile = getDefenseFrontProfile(team);
   const renderPosition = position => {
-    const players = getTeamDepthOrder(team, position);
+    const active = getTeamDepthOrder(team, position);
+    const injuredReserve = team.roster.filter(player => player.onIR &&
+      (team.depthChart[position].includes(player.id) ||
+        (player.pos === position && !DEPTH_CHART_POSITIONS.some(key => team.depthChart[key].includes(player.id)))));
+    const players = active.concat(injuredReserve);
     return `<section class="card"><div class="card-header"><span>${position}</span><span class="sub-meta">${players.length} players</span></div>
       ${players.map((player, index) => `<div class="row">
-        <span><b>${index + 1}.</b> ${escapeGmText(player.name)} • OVR ${displayedOvr(player)} • Age ${player.age}</span>
-        <span><select aria-label="Assign ${escapeGmText(player.name)} depth position" style="width:auto" onchange="setDepthChartPosition(${team.id},'${player.id}',this.value)">
+        <span><b>${index + 1}.</b> <button class="sm secondary" onclick="openPlayerModal(${escapeGmText(JSON.stringify(String(player.id)))}, ${team.id})">${escapeGmText(player.name)}</button> ${playerInjuryBadge(player)} • OVR ${displayedOvr(player)} • Age ${player.age}</span>
+        <span><select aria-label="Assign ${escapeGmText(player.name)} depth position" style="width:auto" ${player.onIR ? "disabled" : ""} onchange="setDepthChartPosition(${team.id},'${player.id}',this.value)">
           ${DEPTH_CHART_POSITIONS.map(candidate => `<option value="${candidate}" ${candidate === position ? "selected" : ""}>${candidate}</option>`).join("")}
         </select>
-        <button class="sm secondary" ${index === 0 ? "disabled" : ""} onclick="moveDepthChartPlayerFromUi(${team.id},'${position}','${player.id}',-1)">Move Up</button>
-        <button class="sm secondary" ${index === players.length - 1 ? "disabled" : ""} onclick="moveDepthChartPlayerFromUi(${team.id},'${position}','${player.id}',1)">Move Down</button></span>
+        <button class="sm secondary" ${player.onIR || index === 0 ? "disabled" : ""} onclick="moveDepthChartPlayerFromUi(${team.id},'${position}','${player.id}',-1)">Move Up</button>
+        <button class="sm secondary" ${player.onIR || index === active.length - 1 ? "disabled" : ""} onclick="moveDepthChartPlayerFromUi(${team.id},'${position}','${player.id}',1)">Move Down</button></span>
       </div>`).join("") || `<div class="sub-meta">No players assigned.</div>`}
     </section>`;
   };
@@ -2295,7 +2330,7 @@ function playerLedgerHtml(player) {
       <td>${money(row.preJuneSavings)}</td><td>${money(row.postJuneDead)}</td><td>${money(row.postJuneSavings)}</td><td>${money(row.postJuneNext)}</td></tr>`).join("")}</tbody></table></div></div>`;
 }
 
-function openPlayerModal(playerId, teamId = G.userTeamId) {
+function openPlayerModal(playerId, teamId = G.userTeamId, returnToShop = false) {
   const t = G.teams.find(team => team.id === teamId);
   if (!t) return;
   const p = t.roster.find(x => x.id === playerId);
@@ -2353,6 +2388,7 @@ function openPlayerModal(playerId, teamId = G.userTeamId) {
           <button class="secondary" onclick="shopUserPlayer(${playerIdArgument})">Shop Player</button>` : ""}
       <button class="danger" onclick="openReleasePreview(${playerIdArgument})">Release Player</button>
       ` : ""}
+      ${returnToShop ? `<button class="secondary" onclick="renderPlayerShopOffers()">Back to Offers</button>` : ""}
       <button class="secondary" onclick="closeModal()">Close</button>
     </div>
   `);

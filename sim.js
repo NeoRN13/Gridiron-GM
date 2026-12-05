@@ -9,6 +9,105 @@ const PENALTY_TYPES = [
 
 const OWNER_MANDATES = ["Rebuild/Develop", "Playoff Contender", "Championship Run"];
 
+const generatedRatingPlayers = new WeakSet();
+let generatedRatingBatchDepth = 0;
+const generatedPhysicalOffsets = {
+  QB:[0, 0, -3], RB:[5, 5, 0], WR:[7, 5, -5], TE:[-2, -2, 4],
+  OL:[-12, -8, 10], DL:[-7, -5, 8], LB:[0, 1, 4], CB:[8, 7, -5],
+  S:[5, 5, 0], K:[-3, 0, -5], P:[-3, 0, -4], LS:[-8, -5, 4]
+};
+const generatedArchetypeStrengths = {
+  "Field General":["SAC","MAC"], "Improviser":["SPD","AGI"],
+  "Elusive Runner":["ELU","AGI"], "Bellcow Power":["BTK","STR"], "Receiving Back":["CAR","AGI"],
+  "Slot/YAC":["RTE","AGI"], "Deep Threat":["SPD","REL"], "Possession":["CTH","RTE"],
+  "Physical":["STR","REL"], "Receiving":["CTH","RTE"], "Blocking":["STR","REL"],
+  "Hybrid":["CTH","REL"], "Zone Blocker":["PBK","AGI"], "Power Mauler":["RBK","STR"],
+  "Speed Rusher":["FMV","SPD"], "Power Rusher":["PMV","STR"], "Run Stopper":["BSH","STR"],
+  "Man-to-Man":["MCV","AGI"], "Zone Ballhawk":["ZCV","AWR"], "Box Enforcer":["BSH","STR"],
+  "Edge Rusher":["FMV","SPD"], "Press Corner":["PRS","STR"], "Slot Defender":["MCV","AGI"],
+  "Deep Safety":["ZCV","SPD"], "Power Kicker":["KPW"], "Precision Kicker":["KAC"],
+  "Clutch Kicker":["KAC","AWR"], "Power Punter":["KPW"], "Directional Punter":["KAC"],
+  "Hangtime Specialist":["KPW"], "Precision Snapper":["AWR"], "Blocking Snapper":["STR"],
+  "Veteran Snapper":["AWR"]
+};
+
+function initializeGeneratedRatings(player, rookie = false) {
+  const warrior = player.hiddenTraits && player.hiddenTraits.includes("WorkoutWarrior");
+  const minimum = rookie && !warrior ? Math.min(99, player.ovr + 7) : player.ovr;
+  player.pot = Math.min(99, player.ovr + 20, Math.max(minimum, player.pot));
+  const strengths = generatedArchetypeStrengths[player.archetype] || [];
+  const offsets = generatedPhysicalOffsets[player.pos] || [0, 0, 0];
+  const rating = (key, offset = 0, maximum = 99) => {
+    let hash = 2166136261;
+    for (const char of `${player.id}:${key}`) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619) >>> 0;
+    return Math.max(40, Math.min(maximum, player.ovr + offset + (hash % 7) - 3 +
+      (strengths.includes(key) ? 5 : 0)));
+  };
+  const details = {
+    SPD:rating("SPD", offsets[0]), AGI:rating("AGI", offsets[1]),
+    STR:rating("STR", offsets[2]), STA:rating("STA", 5),
+    AWR:player.awareness, DUR:player.durability
+  };
+  (DETAIL_POSITION_RATINGS[player.pos] || []).forEach(key => { details[key] = rating(key, 0, 96); });
+  player.detailRatings = details;
+  player.baselineRatings = { ...details };
+}
+
+// data.js owns generation; defer the final pass until its OVR and archetype adjustments are complete.
+const originalGenPlayer = genPlayer;
+genPlayer = function(pos, isRookie = false, tier = "depth", names) {
+  const player = originalGenPlayer(pos, isRookie, tier, names);
+  initializeGeneratedRatings(player, isRookie);
+  if (generatedRatingBatchDepth) generatedRatingPlayers.add(player);
+  return player;
+};
+
+const originalGenDraftProspect = genDraftProspect;
+genDraftProspect = function(year, projectedRound, projectedPick, names) {
+  const player = originalGenDraftProspect(year, projectedRound, projectedPick, names);
+  initializeGeneratedRatings(player, true);
+  return player;
+};
+
+const originalGenDraftClass = genDraftClass;
+genDraftClass = function(year, names) {
+  const players = originalGenDraftClass(year, names);
+  players.forEach(player => {
+    initializeGeneratedRatings(player, true);
+    generatedRatingPlayers.delete(player);
+  });
+  return players;
+};
+
+function withGeneratedRatingBatch(action) {
+  generatedRatingBatchDepth++;
+  try { return action(); }
+  finally { generatedRatingBatchDepth--; }
+}
+
+const originalInitNewLeague = initNewLeague;
+initNewLeague = function(userTeamIdx, settings) {
+  return withGeneratedRatingBatch(() => originalInitNewLeague(userTeamIdx, settings));
+};
+
+const originalEnsureInitialFreeAgents = ensureInitialFreeAgents;
+ensureInitialFreeAgents = function(state) {
+  return withGeneratedRatingBatch(() => originalEnsureInitialFreeAgents(state));
+};
+
+const originalEnsureBaselineRatings = ensureBaselineRatings;
+ensureBaselineRatings = function(state) {
+  if (state) {
+    [...(state.teams || []).flatMap(team => team.roster || []), ...(state.freeAgents || []),
+      ...(state.draftClass || [])].forEach(player => {
+      if (!generatedRatingPlayers.has(player)) return;
+      initializeGeneratedRatings(player, Boolean(player.draftYear));
+      generatedRatingPlayers.delete(player);
+    });
+  }
+  return originalEnsureBaselineRatings(state);
+};
+
 function ensureSettingsDefaults(state) {
   if (!state.settings || typeof state.settings !== "object" || Array.isArray(state.settings)) state.settings = {};
   const settings = state.settings;
@@ -781,7 +880,11 @@ function moveDepthChartPlayer(teamId, position, playerId, direction) {
     order.splice(index, 0, playerId);
     return true;
   }
-  const nextIndex = index + direction;
+  let nextIndex = index + direction;
+  while (nextIndex >= 0 && nextIndex < order.length &&
+      !team.roster.some(candidate => candidate.id === order[nextIndex] && candidate.squad === "ACTIVE")) {
+    nextIndex += direction;
+  }
   if (nextIndex < 0 || nextIndex >= order.length) return false;
   [order[index], order[nextIndex]] = [order[nextIndex], order[index]];
   return true;
@@ -1297,12 +1400,16 @@ function placePlayerOnIR(team, player) {
   return true;
 }
 
-function activatePlayerFromIR(team, player) {
-  if (!team || !player || !team.roster.includes(player) || !player.onIR || player.irWeeksElapsed < 4 ||
-      team.irActivationsUsed >= 8 || (player.injury && (player.injury.weeksRemaining > 0 ||
-      player.injury.seasonEndingYear === G.year)) ||
+function canActivatePlayerFromIR(team, player) {
+  return Boolean(team && player && team.roster.includes(player) && player.onIR && player.irWeeksElapsed >= 4 &&
+      team.irActivationsUsed < 8 && (!player.injury || (player.injury.weeksRemaining === 0 &&
+      player.injury.seasonEndingYear !== G.year)) &&
       getRosterSlotCount(team) + getReservedRosterSlots(team) +
-        (getRosterLimit() === 90 ? 0 : 1) > getRosterLimit()) return false;
+        (getRosterLimit() === 90 ? 0 : 1) <= getRosterLimit());
+}
+
+function activatePlayerFromIR(team, player) {
+  if (!canActivatePlayerFromIR(team, player)) return false;
   player.onIR = false;
   player.squad = "ACTIVE";
   player.irWeeksElapsed = 0;
