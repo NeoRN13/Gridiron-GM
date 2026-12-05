@@ -2,6 +2,8 @@
 
 Fourth and Ledger is a browser-only football management game set in an entirely fictional league. Take charge of a franchise, build its roster, manage its finances and follow its history over multiple seasons.
 
+[Play Fourth and Ledger](https://neorn13.github.io/Gridiron-GM/)
+
 ## Play locally
 
 Download or clone this repository and open `index.html` in a modern browser. No installation or build step is required. Franchise saves are stored in the browser using IndexedDB; clearing site data removes those saves.
