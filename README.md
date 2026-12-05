@@ -22,6 +22,8 @@ Players may have the Team Loyal or Mercenary trait. An original-team draft pick 
 
 Multi-year offers can include a rolling guarantee: the current and next active year's base salaries are vested, and each offseason the next year vests. Vested base pay is charged and paid on release; existing vested future base must be preserved in an extension. Explicit signing, restructure, incentive, and guaranteed-base payouts are recorded separately from cap charges.
 
+Free-agent classifications use accrued seasons: fewer than three is ERFA, three is RFA, and four or more is UFA. A season accrues after six regular-season games on the active roster, including injury absences but excluding suspensions. Generated veterans use age minus 22 as an initial experience estimate; older v2 saves without experience use that estimate, or time since draft when available. Pre-tracking games in an older save use the recorded games-played count as a migration proxy.
+
 ## Franchise schema v2
 
 New franchises use `SCHEMA_VERSION = 2`. Saves from older schemas are discarded when save slots are read; valid v2 saves are preserved. Teams now store offensive/defensive schemes, owner preferences and staff budgets, expanded coaching/medical/scouting staff, and per-team scouting reports. Annual front-office cost includes staff salaries and the scouting budget. Players and prospects share position archetypes, upgrade buckets, XP, hidden traits, and an explicit injury state. Scouting progress, combine access, interviews, and qualitative reports are team-specific rather than stored on the shared prospect.

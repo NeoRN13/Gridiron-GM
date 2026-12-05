@@ -421,7 +421,8 @@ function genPlayer(pos, isRookie = false, tier = "depth") {
   return {
     id: "p_" + Math.random().toString(36).slice(2, 10),
     name: pick(FIRST_NAMES) + " " + pick(LAST_NAMES),
-    pos, age, ovr: baseOvr, pot, motivationArchetype: generateMotivationArchetype(),
+    pos, age, ovr: baseOvr, pot, accruedSeasons: isRookie ? 0 : Math.max(0, age - 22),
+    motivationArchetype: generateMotivationArchetype(),
     discipline: rand(45, 95),
     technique: rand(45, 95),
     awareness: rand(45, 95),

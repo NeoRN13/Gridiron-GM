@@ -698,9 +698,41 @@ function isPlayerAvailable(player) {
     !player.injury.playingThrough);
 }
 
+function getAccruedSeasons(player) {
+  if (!Number.isInteger(player.accruedSeasons) || player.accruedSeasons < 0) {
+    player.accruedSeasons = player.draftYear
+      ? Math.max(0, G.year - player.draftYear)
+      : Math.max(0, player.age - 22);
+  }
+  return player.accruedSeasons;
+}
+
+function getFreeAgentClassification(player) {
+  const seasons = getAccruedSeasons(player);
+  return seasons < 3 ? "ERFA" : seasons === 3 ? "RFA" : "UFA";
+}
+
+function recordAccruedSeason(player, year) {
+  if (player.accruedSeasonLastRecordedYear === year) return;
+  const games = player.accruedSeasonGamesYear === year
+    ? player.accruedSeasonGames : ensureStats(player).games;
+  if (games >= 6) player.accruedSeasons = getAccruedSeasons(player) + 1;
+  player.accruedSeasonLastRecordedYear = year;
+}
+
 function simSingleGame(game, isUserGame) {
   const home = G.teams[game.homeId];
   const away = G.teams[game.awayId];
+  if (G.phase === "REGULAR" && game.countsForStandings !== false && !game.played) {
+    [home, away].forEach(team => team.roster.forEach(player => {
+      if (player.squad !== "ACTIVE" || player.suspensionGames > 0) return;
+      if (player.accruedSeasonGamesYear !== G.year) {
+        player.accruedSeasonGamesYear = G.year;
+        player.accruedSeasonGames = Math.min(17, ensureStats(player).games);
+      }
+      player.accruedSeasonGames++;
+    }));
+  }
   [home, away].forEach(team => team.roster.forEach(player => {
     if (player.squad === "ACTIVE" && player.hiddenTraits &&
         player.hiddenTraits.includes("OffFieldBaggage") &&
@@ -1283,7 +1315,10 @@ function beginContractDecisions() {
   const revGrowth = 1 + (rand(50, 90) / 1000);
   const rolloverCaps = {};
   G.teams.forEach(team => {
-    team.roster.forEach(player => addCurrentSeasonToCareer(player, G.year));
+    team.roster.forEach(player => {
+      addCurrentSeasonToCareer(player, G.year);
+      recordAccruedSeason(player, G.year);
+    });
     const earnedIncentives = team.roster.reduce((total, player) => total + getEarnedIncentives(player), 0);
     rolloverCaps[team.id] = round1(Math.max(0, getTeamCapInfo(team).space - earnedIncentives));
   });
@@ -1873,7 +1908,10 @@ function processSeasonRolloverAndCap() {
   });
 
   G.teams.forEach(t => {
-    t.roster.forEach(player => addCurrentSeasonToCareer(player, G.year));
+    t.roster.forEach(player => {
+      addCurrentSeasonToCareer(player, G.year);
+      recordAccruedSeason(player, G.year);
+    });
     const earnedIncentives = round1(t.roster.reduce((total, player) => total + getEarnedIncentives(player), 0));
     t.deadCapCurrent = round1(t.deadCapCurrent + earnedIncentives);
     t.roster.forEach(player => recordPlayerCashPayment(t, player, getEarnedIncentives(player), "incentive", G.year));

@@ -343,6 +343,26 @@ test("rolling guarantees require multiple years and cannot be stripped by extens
   assert.equal(run("player.pendingContract.guaranteedBaseYears"), 1);
 });
 
+test("accrued seasons classify expiring players and include injured active roster time", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  run(`globalThis.player = G.teams[G.userTeamId].roster[0];
+    player.accruedSeasons = 2; player.squad = 'ACTIVE';
+    player.injury = {type:'Injury',weeksRemaining:50,severity:'Major',playingThrough:false};
+    player.suspensionGames = 0; player.hiddenTraits = [];
+    for (let week = 0; week < 6; week++) {
+      simSingleGame({homeId:G.userTeamId,awayId:0,countsForStandings:true}, false);
+    }`);
+  assert.equal(run("player.stats.games"), 0);
+  assert.equal(run("player.accruedSeasonGames"), 6);
+  assert.equal(run("getFreeAgentClassification(player)"), "ERFA");
+  run("recordAccruedSeason(player, G.year); recordAccruedSeason(player, G.year)");
+  assert.equal(run("player.accruedSeasons"), 3);
+  assert.equal(run("getFreeAgentClassification(player)"), "RFA");
+  run("player.accruedSeasonGamesYear = G.year + 1; player.accruedSeasonGames = 6; recordAccruedSeason(player, G.year + 1)");
+  assert.equal(run("getFreeAgentClassification(player)"), "UFA");
+});
+
 test("post-June 1 designations split bonus, persist, and reset once at rollover", async () => {
   const context = await createGame();
   const run = script => vm.runInContext(script, context);

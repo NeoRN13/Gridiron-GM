@@ -636,7 +636,7 @@ function viewContractDecisions() {
           <div class="row">
             <div>
               <b><span class="badge">${player.pos}</span> ${player.name} <span class="badge ${player.squad === "PS" ? "ps" : ""}">${player.squad}</span></b>
-              <div class="sub-meta">Age ${player.age} • ${player.contract.yearsLeft} year remaining</div>
+              <div class="sub-meta">Age ${player.age} • ${player.contract.yearsLeft} year remaining • ${getFreeAgentClassification(player)} (${getAccruedSeasons(player)} accrued seasons)</div>
             </div>
             <span class="badge ovr">${player.ovr}</span>
           </div>
