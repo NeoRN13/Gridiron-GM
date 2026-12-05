@@ -14,6 +14,84 @@ let newGameTeamId = 31;
 let newSaveSlotId = 1;
 let pendingConfirmationAction = null;
 let staffMarketFilter = "ALL";
+let newGameSettings = ensureSettingsDefaults({ settings:{} });
+
+function displayedOvr(player) {
+  return getDisplayedPlayerOvr(player, G.userTeamId, ensureSettingsDefaults(G));
+}
+
+function visiblePlayerTraits(traits) {
+  return (traits || []).filter(trait => ensureSettingsDefaults(G).revealDurability ||
+    !["Injury Prone", "InjuryProne", "Ironbody"].includes(trait.replace(/^\+/, "")));
+}
+
+function visibleScoutingNotes(notes) {
+  return (notes || []).map(note => {
+    if (!note.startsWith("Traits: ")) return note;
+    const traits = visiblePlayerTraits(note.slice(8).split(", "))
+      .filter(trait => trait !== "ChipOnShoulder");
+    return `Traits: ${traits.join(", ") || "None"}`;
+  });
+}
+
+function difficultyControls(settings, target) {
+  const options = {
+    showExactOvr:[["all","Exact ratings"],["own_roster","Exact own roster"],["foggy","Foggy ratings"]],
+    sleeperRevealPhase:[["draft","At draft"],["post_camp","After camp"],["week_4","Week 4"]],
+    revealDurability:[[true,"Visible"],[false,"Hidden"]],
+    revealMotivation:[[true,"Visible"],[false,"Hidden"]],
+    injuryFrequency:[["low","Low"],["realistic","Realistic"],["brutal","Brutal"]],
+    tradeDifficulty:[["lenient","Lenient"],["standard","Standard"],["hardcore","Hardcore"]],
+    ownerFiring:[[true,"Enabled"],[false,"Disabled"]]
+  };
+  const labels = { showExactOvr:"Overall visibility", sleeperRevealPhase:"Sleeper reveal",
+    revealDurability:"Durability", revealMotivation:"Motivation", injuryFrequency:"Injury frequency",
+    tradeDifficulty:"Trade difficulty", ownerFiring:"Owner firing" };
+  return `<div class="card-header"><span>GM Difficulty</span><span class="badge">${settings.difficultyPreset === "custom" ? "Custom" : GM_DIFFICULTY_PRESETS[settings.difficultyPreset].label}</span></div>
+    <div class="grid-3">${Object.entries(GM_DIFFICULTY_PRESETS).map(([id, preset]) =>
+      `<div class="card"><b>${preset.label}</b><div class="sub-meta">Ratings: ${options.showExactOvr.find(option => option[0] === preset.showExactOvr)[1]} • Sleeper: ${options.sleeperRevealPhase.find(option => option[0] === preset.sleeperRevealPhase)[1]}</div>
+        <div class="sub-meta">Injuries: ${preset.injuryFrequency} • Trades: ${preset.tradeDifficulty} • Firing: ${preset.ownerFiring ? "on" : "off"}</div>
+        <button type="button" class="${settings.difficultyPreset === id ? "success" : "secondary"}" onclick="selectDifficultyPreset('${target}','${id}')">${settings.difficultyPreset === id ? "Selected" : "Select"}</button></div>`).join("")}</div>
+    <details ${settings.difficultyPreset === "custom" ? "open" : ""}><summary>Customize difficulty</summary>
+      ${Object.entries(options).map(([key, choices]) => `<label>${labels[key]}<select onchange="changeDifficultySetting('${target}','${key}',this.value)">
+        ${choices.map(([value, label]) => `<option value="${value}" ${settings[key] === value ? "selected" : ""}>${label}</option>`).join("")}</select></label>`).join("")}
+    </details>`;
+}
+
+function refreshDifficultyControls(target) {
+  const element = document.getElementById(target === "new" ? "newDifficultyControls" : "leagueDifficultyControls");
+  if (element) element.innerHTML = difficultyControls(target === "new" ? newGameSettings : G.settings, target);
+}
+
+function selectDifficultyPreset(target, id) {
+  if (!Object.prototype.hasOwnProperty.call(GM_DIFFICULTY_PRESETS, id)) return;
+  const settings = { ...GM_DIFFICULTY_PRESETS[id], difficultyPreset:id };
+  delete settings.label;
+  if (target === "new") newGameSettings = settings;
+  else {
+    G.settings = settings;
+    revealEligibleSleepers(G);
+    saveGame();
+  }
+  refreshDifficultyControls(target);
+}
+
+function changeDifficultySetting(target, key, value) {
+  const settings = target === "new" ? newGameSettings : G.settings;
+  if (!Object.prototype.hasOwnProperty.call(GM_DIFFICULTY_PRESETS.executive, key) || key === "label") return;
+  settings[key] = value === "true" ? true : value === "false" ? false : value;
+  ensureSettingsDefaults({ settings });
+  if (target !== "new") {
+    revealEligibleSleepers(G);
+    saveGame();
+  }
+  refreshDifficultyControls(target);
+}
+
+function openLeagueSettings() {
+  openModal(`<h3>League Settings</h3><div id="leagueDifficultyControls">${difficultyControls(ensureSettingsDefaults(G), "league")}</div>
+    <button class="secondary" onclick="closeModal();render()">Close</button>`);
+}
 
 
 function switchTab(tab) {
@@ -26,7 +104,7 @@ function jumpToPlayer(teamId, playerId) {
   if (teamId !== G.userTeamId) {
     const t = G.teams[teamId];
     const p = t.roster.find(x => x.id === playerId);
-    if (p) openModal(`<h3>${p.name} (${t.name})</h3><p>${p.pos} • Age ${p.age} • OVR ${p.ovr}</p><p>Season Penalties: <b>${p.stats.penalties}</b> (${p.stats.penYds} yds)</p><button onclick="closeModal()">Close</button>`);
+    if (p) openModal(`<h3>${p.name} (${t.name})</h3><p>${p.pos} • Age ${p.age} • OVR ${displayedOvr(p)}</p><p>Season Penalties: <b>${p.stats.penalties}</b> (${p.stats.penYds} yds)</p><button onclick="closeModal()">Close</button>`);
     return;
   }
   rosterFilter = "ALL";
@@ -162,6 +240,7 @@ function viewTitleScreen(slots) {
             ${Object.keys(GM_SKILL_TREE).map(branch => `<option value="${branch}">${branch}</option>`).join("")}
           </select>
           <label for="gmPosition">Former position (Former Player)</label><input id="gmPosition" value="QB" maxlength="20">
+          <div id="newDifficultyControls" class="card">${difficultyControls(newGameSettings, "new")}</div>
           <button class="success" style="width:100%" onclick="startNewGameInSlot(newSaveSlotId,newGameTeamId)">Create Franchise</button>
         ` : `<p style="color:var(--muted)">All save slots are full. Delete a save to create another franchise.</p>`}
       </section>
@@ -195,7 +274,7 @@ async function startNewGameInSlot(slotId, teamId) {
     alert("Enter a valid GM profile before creating the franchise."); return;
   }
   activeSaveSlotId = slotId;
-  await initNewLeague(teamId);
+  await initNewLeague(teamId, newGameSettings);
   G.gmProfile = createGmProfile({ ...details, teamId });
   await saveGame();
   currentTab = "hub";
@@ -211,6 +290,7 @@ async function loadSaveSlot(slotId) {
   }
   activeSaveSlotId = slotId;
   G = slot.game;
+  ensureSettingsDefaults(G);
   ensureLeagueHistory();
   G.teams.forEach(ensureTeamGameplayState);
   ensureGmCareer();
@@ -258,6 +338,7 @@ async function loadSaveSlot(slotId) {
     G.scheduleRulesVersion = SCHEDULE_RULES_VERSION;
   }
   ensureScheduleGameDays(G.schedule);
+  revealEligibleSleepers(G);
   await saveGame();
   currentTab = "hub";
   render();
@@ -426,7 +507,7 @@ function viewGmOffice() {
     <p>Contract: ${fmtM(contract.annualSalary)}/year, ${contract.yearsRemaining} years remaining; playoff ${fmtM(contract.playoffBonus)}, championship ${fmtM(contract.champBonus)}. Salary overhead: ${GM_PERSONAL_OVERHEAD_RATE * 100}%.</p>
     <p>Level ${gm.gmLevel} • XP ${gm.gmXp}/${gm.gmLevel * 100} • ${gm.skillPoints} skill points • Owner approval ${team.owner.approval}/100</p>
     <p>Roster morale ${Math.round(team.gmRosterMorale === undefined ? 50 : team.gmRosterMorale)}/100 • Fatigue ${(team.gmRosterFatigue || 0).toFixed(1)}/10</p>
-    <p>Owner mandate: ${escapeGmText(team.owner.mandate)}. Earn XP from wins, draft hits (75+ OVR), and a nine-win season.</p>
+    <p>Owner mandate: ${escapeGmText(team.owner.mandate)}. Earn XP from wins, draft hits (75+ OVR), and meeting your mandate.</p>
     <p>Legacy perks: ${gm.legacyPerks.length ? gm.legacyPerks.map(key => `${escapeGmText(key)} (${Math.round((gm.legacyStrength[key] || 0) * 100)}%)`).join(", ") : "None"}</p></div>
     ${offers}<div class="card"><h2>Personal ledger</h2>${ledger || "<p>No transactions yet.</p>"}</div><h2>Skill Tree</h2>${branches}
     <div class="card"><h2>Protégé &amp; Succession</h2>${protege}${succession}
@@ -621,9 +702,17 @@ function openProgressionReport(tab = "team") {
     tab === "league" ? report.players : report.players.filter(entry => entry.teamId === G.userTeamId);
   const rows = entries.map(entry => {
     const movers = entry.movers.map(item => `${escapeGmText(item.attribute)} ${item.change > 0 ? "+" : ""}${item.change}`).join(", ");
-    const notes = [...entry.tags, ...entry.traitChanges].map(escapeGmText).join(" · ");
+    const notes = visiblePlayerTraits([...entry.tags, ...entry.traitChanges])
+      .filter(note => G.settings.revealMotivation ||
+        !["Post-Payday Rebound", "Veteran Conditioning Rebound", "Post-Extension Slump",
+          "Contract-Year Surge", "Post-Contract Coasting"].includes(note))
+      .map(escapeGmText).join(" · ");
     const team = G.teams.find(candidate => candidate.id === entry.teamId);
-    return `<div class="row"><div><b>${escapeGmText(entry.name)}</b> (${escapeGmText(entry.pos)}${team ? `, ${escapeGmText(team.city)} ${escapeGmText(team.name)}` : ""})<div class="sub-meta">${movers || "No attribute changes"}${notes ? ` · ${notes}` : ""}</div></div><span class="badge">${entry.before} → ${entry.after} (${entry.after - entry.before >= 0 ? "+" : ""}${entry.after - entry.before}) · Effective ${entry.effectiveOvr}</span></div>`;
+    const player = team && team.roster.find(candidate => candidate.id === entry.playerId);
+    const rating = G.settings.showExactOvr === "all" && (!player || !player.isMaskedSleeper)
+      ? `${entry.before} → ${entry.after} (${entry.after - entry.before >= 0 ? "+" : ""}${entry.after - entry.before}) · Effective ${entry.effectiveOvr}`
+      : player ? `OVR ${displayedOvr(player)}` : "OVR hidden";
+    return `<div class="row"><div><b>${escapeGmText(entry.name)}</b> (${escapeGmText(entry.pos)}${team ? `, ${escapeGmText(team.city)} ${escapeGmText(team.name)}` : ""})<div class="sub-meta">${movers || "No attribute changes"}${notes ? ` · ${notes}` : ""}</div></div><span class="badge">${rating}</span></div>`;
   }).join("");
   openModal(`<h3>${report.year} Offseason Progression &amp; Retirement Report</h3>
     <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -643,7 +732,7 @@ function viewRoster() {
   else if (rosterFilter !== "ALL") list = list.filter(p => p.squad !== "PS" && p.pos === rosterFilter);
 
   list.sort((a,b) => {
-    if (rosterSort === "ovr") return b.ovr - a.ovr;
+    if (rosterSort === "ovr") return displayedOvr(b) - displayedOvr(a);
     if (rosterSort === "cap") return getPlayerContractCapHit(b) - getPlayerContractCapHit(a);
     if (rosterSort === "pen") return b.stats.penalties - a.stats.penalties;
     return a.age - b.age;
@@ -675,7 +764,7 @@ function viewRoster() {
                 ${p.squad === "PS" ? `<span class="badge ps">PS</span>` : ""}
                 ${p.onIR ? `<span class="badge">IR</span>` : ""}
                 ${p.squad === "ROOKIE" ? `<span class="badge rookie">ROOKIE</span>` : ""}
-                ${(p.traits || []).filter(trait => ["Injury Prone", "Ironbody"].includes(trait))
+                ${visiblePlayerTraits(p.traits).filter(trait => ["Injury Prone", "Ironbody"].includes(trait))
                   .map(trait => `<span class="badge">${trait}</span>`).join("")}
                 <b>${p.name}</b> <span style="color:var(--muted);font-size:12px">(${p.age}y)</span>
               </div>
@@ -684,9 +773,9 @@ function viewRoster() {
               </div>
             </div>
             <div style="text-align:right">
-              <span class="badge ovr">${p.ovr}</span>
+              <span class="badge ovr">${displayedOvr(p)}</span>
               <span class="badge pot">${p.pot}</span>
-              ${getEffectiveOvr(p) !== p.ovr ? `<div class="sub-meta">Effective ${getEffectiveOvr(p)}</div>` : ""}
+              ${G.settings.showExactOvr === "all" && !p.isMaskedSleeper && getEffectiveOvr(p) !== p.ovr ? `<div class="sub-meta">Effective ${getEffectiveOvr(p)}</div>` : ""}
             </div>
           </div>`;
       }).join("")}
@@ -698,7 +787,7 @@ function viewFreeAgents() {
   if (G.phase === "CONTRACT_DECISIONS") return viewContractDecisions();
   const freeAgents = (G.freeAgents || [])
     .filter(player => freeAgentPosFilter === "ALL" || player.pos === freeAgentPosFilter)
-    .sort((a, b) => b.ovr - a.ovr)
+    .sort((a, b) => displayedOvr(b) - displayedOvr(a))
     .slice(0, 60);
   const positions = ["ALL", ...Object.keys(POS_TARGETS)];
   const offSeason = G.phase === "OFFSEASON";
@@ -733,7 +822,7 @@ function viewFreeAgents() {
             <div class="row">
               <div>
                 <b><span class="badge">${player.pos}</span> ${player.name}</b>
-                <div class="sub-meta">Age ${player.age} • OVR ${player.ovr} • Ask ${fmtM(ask.marketAav)}/yr • ${ask.years} years${player.freeAgentRights ? ` • ${player.freeAgentRights.type} rights` : ""}</div>
+                <div class="sub-meta">Age ${player.age} • OVR ${displayedOvr(player)} • Ask ${fmtM(ask.marketAav)}/yr • ${ask.years} years${player.freeAgentRights ? ` • ${player.freeAgentRights.type} rights` : ""}</div>
                 <div class="sub-meta">Priorities: ${preferenceLabels.slice(0, 2).map(item => item[1]).join(", ")}</div>
               </div>
               <button class="sm ${isResigning ? "success" : ""}" onclick="openFreeAgentNegotiationModal('${player.id}')">
@@ -790,7 +879,7 @@ function viewContractDecisions() {
   const expiringPlayers = G.pendingContractDecisions
     .map(playerId => team.roster.find(player => player.id === playerId))
     .filter(Boolean)
-    .sort((a, b) => b.ovr - a.ovr);
+    .sort((a, b) => displayedOvr(b) - displayedOvr(a));
   return `
     <div class="card">
       <div class="card-header">
@@ -819,7 +908,7 @@ function viewContractDecisions() {
               <b><span class="badge">${player.pos}</span> ${player.name} <span class="badge ${player.squad === "PS" ? "ps" : ""}">${player.squad}</span></b>
               <div class="sub-meta">Age ${player.age} • ${player.contract.yearsLeft} year remaining • ${getFreeAgentClassification(player)} (${getAccruedSeasons(player)} accrued seasons)</div>
             </div>
-            <span class="badge ovr">${player.ovr}</span>
+            <span class="badge ovr">${displayedOvr(player)}</span>
           </div>
           <div class="row"><span>Current cap hit</span><b>${fmtM(currentCapHit)}</b></div>
           ${ask
@@ -1012,7 +1101,7 @@ function openFreeAgentNegotiationModal(playerId, isExpiringPlayer = false) {
     ${viewCashFloorTracker(G.teams[G.userTeamId])}
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
       <h3 style="margin:0">${player.name}</h3>
-      <span class="badge">${player.pos} • OVR ${player.ovr}</span>
+      <span class="badge">${player.pos} • OVR ${displayedOvr(player)}</span>
     </div>
     <div class="card" style="background:var(--card-alt)">
       <div class="row"><span>Player's asking value</span><b>${fmtM(ask.marketAav)}/yr</b></div>
@@ -1288,7 +1377,8 @@ function interviewProspect(id) {
   team.interviewsRemaining--;
   report.interviewed = true;
   report.scoutProgress = 100;
-  report.ovrRange = [prospect.ovr, prospect.ovr];
+  const visibleOvr = displayedOvr(prospect);
+  report.ovrRange = [visibleOvr, visibleOvr];
   report.potRange = [prospect.pot, prospect.pot];
   report.combineUnlocked = true;
   report.medicalUnlocked = true;
@@ -1298,7 +1388,7 @@ function interviewProspect(id) {
     `Football IQ: ${interviewRatingLabel(prospect.footballIQ)}${interviewDetail(prospect.footballIQ)}`,
     `Development: ${prospect.developmentTrait}`,
     `Game speed: ${interviewRatingLabel(prospect.gameSpeed)}${interviewDetail(prospect.gameSpeed)}`,
-    `Traits: ${(prospect.hiddenTraits || []).join(", ") || "None"}`
+    `Traits: ${visiblePlayerTraits(prospect.hiddenTraits).filter(trait => trait !== "ChipOnShoulder").join(", ") || "None"}`
   ];
   saveGame(); render();
   return true;
@@ -1432,7 +1522,7 @@ function viewDraft() {
       </select>
       ${scoutingOpen ? list.map(p => {
         const report = getProspectScoutingReport(G.userTeamId, p.id);
-        const estOvr = report ? report.ovrRange.join("-") : "40-89";
+        const estOvr = displayedOvr(p);
         const estPot = report ? report.potRange.join("-") : "50-99";
         const scoutingProgress = report ? report.scoutProgress : 0;
         return `
@@ -1444,9 +1534,9 @@ function viewDraft() {
               ${report && report.combineUnlocked ? `<div class="sub-meta">Combine: ${p.combine.forty.toFixed(2)}s 40-yard • ${p.combine.bench} bench • ${p.combine.vert}" vert • ${p.combine.shuttle.toFixed(2)}s shuttle</div>
                 <div class="sub-meta">Combine grade ${p.combine.grade} • OVR ${formatImpact(p.combine.impactOvr)} • POT ${formatImpact(p.combine.impactPot)}</div>` : ""}
               <div class="sub-meta">OVR: <b>${estOvr}</b> • POT: <b>${estPot}</b></div>
-              ${report && !report.interviewed && report.qualitativeNotes.length ? `<div class="sub-meta">Scout buzz: ${report.qualitativeNotes.join(" • ")}</div>` : ""}
+              ${report && !report.interviewed && report.qualitativeNotes.length ? `<div class="sub-meta">Scout buzz: ${visibleScoutingNotes(report.qualitativeNotes).join(" • ")}</div>` : ""}
               ${report && report.interviewed
-                ? `<div class="sub-meta">Interview: ${report.qualitativeNotes.join(" • ")}</div>`
+                ? `<div class="sub-meta">Interview: ${visibleScoutingNotes(report.qualitativeNotes).join(" • ")}</div>`
                 : ""}
             </div>
             <div style="display:flex;flex-direction:column;gap:4px">
@@ -1493,7 +1583,7 @@ function viewStats() {
       <div class="row" onclick="jumpToPlayer(${p.teamId}, '${p.id}')" style="cursor:pointer">
         <div>
           <div><b>#${i+1} ${p.name}</b> <span class="badge">${p.pos}</span> ${statsScope === "LEAGUE" ? `<span class="sub-meta">(${p.teamName})</span>` : ""}</div>
-          <div class="sub-meta">GP: ${s.games} • OVR ${p.ovr}</div>
+          <div class="sub-meta">GP: ${s.games} • OVR ${displayedOvr(p)}</div>
         </div>
         <div style="text-align:right;font-weight:700;font-size:12px;color:var(--accent)">${line}</div>
       </div>`;
@@ -1585,6 +1675,7 @@ function viewLeague() {
         <span>32-Team Standings</span>
         <div>
           <button class="sm secondary" onclick="switchUserTeamModal()">Switch Team</button>
+          <button class="sm secondary" onclick="openLeagueSettings()">League Settings</button>
           <button class="sm danger" onclick="resetCurrentSave()">Reset</button>
 
         </div>
@@ -1611,14 +1702,14 @@ function viewTradeHub() {
   const team = G.teams[G.userTeamId];
   const open = isTradeWindowOpen();
   const players = team.roster.filter(player => player.squad === "ACTIVE")
-    .sort((a, b) => b.ovr - a.ovr);
+    .sort((a, b) => displayedOvr(b) - displayedOvr(a));
   return `
     <div class="card">
       <div class="card-header"><span>Trade Hub</span><span class="badge ${open ? "ovr" : "ps"}">${open ? "Trade Window Open" : "Locked"}</span></div>
       ${open
         ? `<p class="sub-meta">Player and draft-pick trades are available through Week 9 and during the offseason.</p>`
         : `<div class="negotiation-indicator" data-level="unlikely"><b>Trade Deadline Passed (Reopens in Offseason)</b><div class="sub-meta">Player and draft-pick trades are locked for the rest of the season and playoffs.</div></div>`}
-      ${players.map(player => `<div class="row"><span><b>${escapeGmText(player.name)}</b> • ${player.pos} • OVR ${player.ovr}</span>
+      ${players.map(player => `<div class="row"><span><b>${escapeGmText(player.name)}</b> • ${player.pos} • OVR ${displayedOvr(player)}</span>
         <button class="sm secondary" ${open ? "" : "disabled"} onclick="openPlayerTradeModal('${player.id}')">Propose Trade</button></div>`).join("")}
     </div>`;
 }
@@ -1631,7 +1722,7 @@ function viewDepthChart() {
     const players = getTeamDepthOrder(team, position);
     return `<section class="card"><div class="card-header"><span>${position}</span><span class="sub-meta">${players.length} players</span></div>
       ${players.map((player, index) => `<div class="row">
-        <span><b>${index + 1}.</b> ${escapeGmText(player.name)} • OVR ${player.ovr} • Age ${player.age}</span>
+        <span><b>${index + 1}.</b> ${escapeGmText(player.name)} • OVR ${displayedOvr(player)} • Age ${player.age}</span>
         <span><select aria-label="Assign ${escapeGmText(player.name)} depth position" style="width:auto" onchange="setDepthChartPosition(${team.id},'${player.id}',this.value)">
           ${DEPTH_CHART_POSITIONS.map(candidate => `<option value="${candidate}" ${candidate === position ? "selected" : ""}>${candidate}</option>`).join("")}
         </select>
@@ -1644,7 +1735,7 @@ function viewDepthChart() {
     const candidates = getSubPackageCandidates(team, key);
     return `<label>${label}<select onchange="setSubPackageSpecialistFromUi('${key}',this.value)">
       <option value="">Coach default</option>${candidates.map(player =>
-        `<option value="${player.id}" ${team.subPackages[key] === player.id ? "selected" : ""}>${escapeGmText(player.name)} • ${player.pos} • OVR ${player.ovr}</option>`).join("")}
+        `<option value="${player.id}" ${team.subPackages[key] === player.id ? "selected" : ""}>${escapeGmText(player.name)} • ${player.pos} • OVR ${displayedOvr(player)}</option>`).join("")}
     </select></label>`;
   };
   return `
@@ -1840,12 +1931,14 @@ function openPlayerModal(playerId) {
       <span class="badge">${escapeGmText(p.pos)} • ${escapeGmText(p.squad)}</span>
     </div>
     <div class="grid-3" style="margin-bottom:10px">
-      <div class="stat-box"><div class="stat-lbl">OVR / POT</div><div class="stat-num">${p.ovr} / ${p.pot}</div></div>
+      <div class="stat-box"><div class="stat-lbl">OVR / POT</div><div class="stat-num">${displayedOvr(p)} / ${p.pot}</div></div>
       <div class="stat-box"><div class="stat-lbl">Age</div><div class="stat-num">${p.age}</div></div>
       <div class="stat-box"><div class="stat-lbl">Penalties</div><div class="stat-num">${p.stats.penalties} (${p.stats.penYds}y)</div></div>
     </div>
-    ${getEffectiveOvr(p) !== p.ovr ? `<p>Effective OVR this season: ${getEffectiveOvr(p)} (base ${p.ovr})</p>` : ""}
-    ${p.traits && p.traits.length ? `<p>Traits: ${p.traits.map(escapeGmText).join(", ")}</p>` : ""}
+    ${G.settings.showExactOvr === "all" && !p.isMaskedSleeper && getEffectiveOvr(p) !== p.ovr ? `<p>Effective OVR this season: ${getEffectiveOvr(p)} (base ${p.ovr})</p>` : ""}
+    ${visiblePlayerTraits(p.traits).length ? `<p>Traits: ${visiblePlayerTraits(p.traits).map(escapeGmText).join(", ")}</p>` : ""}
+    ${G.settings.revealDurability ? `<p>Durability: ${p.durability}</p>` : ""}
+    ${G.settings.revealMotivation && p.motivationArchetype ? `<p>Motivation: ${escapeGmText(p.motivationArchetype)}</p>` : ""}
     <div class="card"><b>Career Accolades</b><p>MVP ${p.mvps} | OPOY ${p.opoys} | DPOY ${p.dpoys} | OROY ${p.oroys} | DROY ${p.droys} | CPOY ${p.cpoys}</p>
       <p>First All-League ${p.allLeagueFirst} | Second All-League ${p.allLeagueSecond} | All-Star ${p.allStarSelections} | Championships ${p.championships}</p></div>
     <div class="card" style="background:var(--card-alt)">
@@ -1900,7 +1993,7 @@ function openPlayerTradeModal(playerId, partnerId) {
   const partner = G.teams.find(candidate => candidate.id === partnerId && candidate.id !== team.id) ||
     G.teams.find(candidate => candidate.id !== team.id);
   const candidates = partner.roster.filter(candidate => candidate.squad === "ACTIVE")
-    .sort((a, b) => b.ovr - a.ovr);
+    .sort((a, b) => displayedOvr(b) - displayedOvr(a));
   const pickOptions = owner => (owner.draftPicks || []).map((pick, index) =>
     isAvailablePlayerTradePick(owner, pick)
       ? `<option value="${index}">${pick.year} Round ${pick.round} Pick ${pick.pick}${pick.isCompensatory ? " (Compensatory)" : ""}</option>` : "").join("");
@@ -1910,7 +2003,7 @@ function openPlayerTradeModal(playerId, partnerId) {
         `<option value="${candidate.id}" ${candidate.id === partner.id ? "selected" : ""}>${escapeGmText(candidate.city)} ${escapeGmText(candidate.name)}</option>`).join("")}
     </select></label>
     <label>Receive player<select id="tradeIncoming">
-      ${candidates.map(candidate => `<option value="${candidate.id}">${escapeGmText(candidate.name)} • ${candidate.pos} • OVR ${candidate.ovr}</option>`).join("")}
+      ${candidates.map(candidate => `<option value="${candidate.id}">${escapeGmText(candidate.name)} • ${candidate.pos} • OVR ${displayedOvr(candidate)}</option>`).join("")}
     </select></label>
     <label>Include your draft pick<select id="tradeOutgoingPick"><option value="">None</option>${pickOptions(team)}</select></label>
     <label>Receive draft pick<select id="tradeIncomingPick"><option value="">None</option>${pickOptions(partner)}</select></label>

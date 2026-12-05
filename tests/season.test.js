@@ -364,6 +364,212 @@ async function createGame(initializeGame = true) {
   return context;
 }
 
+test("difficulty defaults hydrate v2 saves and custom toggles survive save and load", async () => {
+  const context = await createGame();
+  const run = source => vm.runInContext(source, context);
+  assert.equal(run("G.schemaVersion"), 2);
+  assert.equal(run("G.settings.difficultyPreset"), "executive");
+  assert.equal(run("ensureSettingsDefaults({settings:{difficultyPreset:'front_office'}}).ownerFiring"), false);
+  assert.equal(run("ensureSettingsDefaults({settings:{difficultyPreset:'executive', ownerFiring:false}}).difficultyPreset"), "custom");
+  assert.equal(run("ensureSettingsDefaults({settings:{...GM_DIFFICULTY_PRESETS.front_office, difficultyPreset:'executive'}}).difficultyPreset"), "custom");
+  run("changeDifficultySetting('league', 'ownerFiring', 'false')");
+  await run("saveWriteQueue");
+  assert.equal(run("G.settings.difficultyPreset"), "custom");
+  await run("loadSaveSlot(1)");
+  assert.equal(run("G.settings.ownerFiring"), false);
+  assert.equal(run("G.settings.difficultyPreset"), "custom");
+  run("selectDifficultyPreset('league', 'blind_gm')");
+  assert.equal(run("G.settings.showExactOvr"), "foggy");
+  assert.equal(run("G.settings.difficultyPreset"), "blind_gm");
+});
+
+test("new franchises retain the selected preset and older v2 saves get executive defaults", async () => {
+  const context = await createGame();
+  const run = source => vm.runInContext(source, context);
+  run("selectDifficultyPreset('new', 'front_office')");
+  await run("startNewGameInSlot(2, 31)");
+  assert.equal(run("G.settings.difficultyPreset"), "front_office");
+  assert.equal(run("G.settings.ownerFiring"), false);
+  run("delete G.settings");
+  await run("saveGame()");
+  await run("loadSaveSlot(2)");
+  assert.equal(run("G.schemaVersion"), 2);
+  assert.equal(run("G.settings.difficultyPreset"), "executive");
+});
+
+test("rating fog is deterministic, respects viewer ownership, and masks sleeper ratings", async () => {
+  const context = await createGame();
+  const result = JSON.parse(vm.runInContext(`JSON.stringify((() => {
+    const own = G.teams[G.userTeamId].roster[0], rival = G.teams[0].roster[0];
+    own.ovr = rival.ovr = 75;
+    const all = { ...GM_DIFFICULTY_PRESETS.front_office };
+    const executive = { ...GM_DIFFICULTY_PRESETS.executive };
+    const blind = { ...GM_DIFFICULTY_PRESETS.blind_gm };
+    const first = getDisplayedPlayerOvr(rival, G.userTeamId, blind);
+    const sleeper = G.draftClass.find(p => p.isMaskedSleeper);
+    const result = { all:getDisplayedPlayerOvr(rival,G.userTeamId,all),
+      executiveOwn:getDisplayedPlayerOvr(own,G.userTeamId,executive),
+      executiveRival:getDisplayedPlayerOvr(rival,G.userTeamId,executive),
+      blindOwn:getDisplayedPlayerOvr(own,G.userTeamId,blind), first,
+      same:getDisplayedPlayerOvr(rival,G.userTeamId,blind),
+      sleeper:getDisplayedPlayerOvr(sleeper,G.userTeamId,all), mask:sleeper.maskedOvr };
+    G.week++;
+    result.nextWeek = getDisplayedPlayerOvr(rival,G.userTeamId,blind);
+    return result;
+  })())`, context));
+  assert.equal(result.all, 75);
+  assert.equal(result.executiveOwn, 75);
+  assert.ok(Math.abs(result.executiveRival - 75) >= 6 && Math.abs(result.executiveRival - 75) <= 12);
+  assert.ok(Math.abs(result.blindOwn - 75) <= 3);
+  assert.ok(Math.abs(result.first - 75) >= 6 && Math.abs(result.first - 75) <= 12);
+  assert.equal(result.first, result.same);
+  assert.ok(Math.abs(result.nextWeek - 75) >= 6 && Math.abs(result.nextWeek - 75) <= 12);
+  assert.equal(result.sleeper, result.mask);
+});
+
+test("drafted sleepers reveal once at the configured milestone", async () => {
+  for (const phase of ["draft", "post_camp", "week_4"]) {
+    const context = await createGame();
+    const result = JSON.parse(vm.runInContext(`JSON.stringify((() => {
+      G.settings.sleeperRevealPhase = ${JSON.stringify(phase)};
+      G.phase = "OFFSEASON"; G.offseasonStage = "DRAFT";
+      const team = G.teams[G.userTeamId], player = G.draftClass.find(p => p.isMaskedSleeper);
+      const mask = player.maskedOvr, trueOvr = player.ovr, year = player.draftYear;
+      recordDraftSelection(team, {year, round:6, pick:1, overall:161, originalTeamId:team.id}, player);
+      const atDraft = player.isMaskedSleeper;
+      G.year = year; G.week = 1; G.phase = "REGULAR"; revealEligibleSleepers(G);
+      const afterCamp = player.isMaskedSleeper;
+      G.week = 3; revealEligibleSleepers(G); const week3 = player.isMaskedSleeper;
+      G.week = 4; revealEligibleSleepers(G); revealEligibleSleepers(G);
+      return { mask, trueOvr, atDraft, afterCamp, week3, final:player.isMaskedSleeper,
+        fictional:FIRST_NAMES.includes(player.name.split(" ")[0]) && LAST_NAMES.includes(player.name.split(" ")[1]),
+        headlines:G.news.filter(n => n.includes(player.name) && n.includes(team.city + " " + team.name) && n.includes("hidden talent")).length };
+    })())`, context));
+    assert.ok(result.mask >= 57 && result.mask <= 63);
+    assert.ok(result.trueOvr >= 71 && result.trueOvr <= 77);
+    assert.equal(result.atDraft, phase !== "draft");
+    assert.equal(result.afterCamp, phase === "week_4");
+    assert.equal(result.week3, phase === "week_4");
+    assert.equal(result.final, false);
+    assert.equal(result.fictional, true);
+    assert.equal(result.headlines, 1);
+  }
+});
+
+test("season start and advancing into week four trigger sleeper reveals", async () => {
+  for (const phase of ["post_camp", "week_4"]) {
+    const context = await createGame();
+    const result = JSON.parse(vm.runInContext(`JSON.stringify((() => {
+      G.settings.sleeperRevealPhase = ${JSON.stringify(phase)};
+      G.phase = "OFFSEASON"; G.offseasonStage = "DRAFT";
+      const team = G.teams[G.userTeamId], player = G.draftClass.find(p => p.isMaskedSleeper);
+      recordDraftSelection(team, {year:G.year + 1, round:6, pick:1, overall:161, originalTeamId:team.id}, player);
+      team.roster.splice(team.roster.findIndex(p => p.squad === "PS"), 1);
+      player.squad = "PS"; G.offseasonStage = "FINAL_ROSTER";
+      fillCpuStaff = () => {}; signAiFreeAgents = () => {};
+      const started = startNextRegularSeason(), atStart = player.isMaskedSleeper;
+      G.week = 3; G.schedule[2] = [];
+      initializeSeasonExpectations = () => {}; manageCpuMedicalRoster = () => {};
+      recordRegularWeekCash = () => {}; advanceMedicalWeek = () => {}; updateAlmanacRecords = () => {};
+      simWeek();
+      return { started, atStart, week:G.week, atWeek4:player.isMaskedSleeper };
+    })())`, context));
+    assert.equal(result.started, true);
+    assert.equal(result.atStart, phase === "week_4");
+    assert.equal(result.week, 4);
+    assert.equal(result.atWeek4, false);
+  }
+});
+
+test("sleeper masking and a single reveal survive save reloads", async () => {
+  const context = await createGame();
+  const run = source => vm.runInContext(source, context);
+  run(`G.settings.sleeperRevealPhase = "week_4";
+    G.phase = "OFFSEASON"; G.offseasonStage = "DRAFT";
+    globalThis.sleeperId = G.draftClass.find(p => p.isMaskedSleeper).id;
+    const team = G.teams[G.userTeamId];
+    recordDraftSelection(team, {year:G.year + 1, round:6, pick:1, overall:161, originalTeamId:team.id},
+      G.draftClass.find(p => p.id === sleeperId));
+    G.year++; G.week = 3; G.phase = "REGULAR"; G.offseasonStage = null;`);
+  await run("saveGame()");
+  await run("loadSaveSlot(1)");
+  assert.equal(run("G.teams[G.userTeamId].roster.find(p => p.id === sleeperId).isMaskedSleeper"), true);
+  run("G.week = 4; revealEligibleSleepers(G)");
+  await run("saveGame()");
+  await run("loadSaveSlot(1)");
+  assert.equal(run("G.teams[G.userTeamId].roster.find(p => p.id === sleeperId).isMaskedSleeper"), false);
+  assert.equal(run("G.news.filter(n => n.includes('hidden talent')).length"), 1);
+});
+
+test("difficulty controls gate sensitive player details and masked scouting", async () => {
+  const context = await createGame();
+  const result = JSON.parse(vm.runInContext(`JSON.stringify((() => {
+    const player = G.teams[G.userTeamId].roster[0];
+    player.traits = ["Ironbody", "Injury Prone", "Captain"];
+    player.durability = 88; player.motivationArchetype = "Complacent";
+    openPlayerModal(player.id);
+    const hidden = document.getElementById("modalContent").innerHTML;
+    selectDifficultyPreset("league", "front_office");
+    openPlayerModal(player.id);
+    const visible = document.getElementById("modalContent").innerHTML;
+    const sleeper = G.draftClass.find(p => p.isMaskedSleeper);
+    G.phase = "CONTRACT_DECISIONS";
+    interviewProspect(sleeper.id);
+    const report = getProspectScoutingReport(G.userTeamId, sleeper.id);
+    return { hidden, visible, mask:sleeper.maskedOvr, trueOvr:sleeper.ovr, range:report.ovrRange,
+      board:viewDraft(), sleeperName:sleeper.name };
+  })())`, context));
+  assert.doesNotMatch(result.hidden, /Ironbody|Injury Prone|Durability:|Motivation:|Complacent/);
+  assert.match(result.hidden, /Captain/);
+  assert.match(result.visible, /Ironbody|Injury Prone/);
+  assert.match(result.visible, /Durability: 88/);
+  assert.match(result.visible, /Motivation: Complacent/);
+  assert.deepEqual(result.range, [result.mask, result.mask]);
+  assert.notEqual(result.mask, result.trueOvr);
+  assert.match(result.board, new RegExp(`OVR: <b>${result.mask}</b>`));
+});
+
+test("difficulty affects injury chance, user trades and owner firing without changing CPU trades", async () => {
+  for (const preset of ["front_office", "executive", "blind_gm"]) {
+    const context = await createGame();
+    const result = JSON.parse(vm.runInContext(`JSON.stringify((() => {
+      G.settings = { ...GM_DIFFICULTY_PRESETS[${JSON.stringify(preset)}], difficultyPreset:${JSON.stringify(preset)} };
+      const team = G.teams[G.userTeamId], partner = G.teams[0];
+      const p = team.roster.find(p => p.squad === "ACTIVE"), q = partner.roster.find(p => p.squad === "ACTIVE");
+      team.roster.forEach(p => { p.snapShare = 0; p.injury = null; });
+      p.snapShare = 1; p.campWear = 0;
+      const originalRandom = Math.random, originalExposure = getInjuryExposure;
+      Math.random = () => 0.08; getInjuryExposure = () => 0.1;
+      applyGameInjuries(team, partner);
+      const injured = Boolean(p.injury);
+      p.injury = null; Math.random = () => 0.12;
+      applyGameInjuries(team, partner);
+      const brutalOnly = Boolean(p.injury);
+      Math.random = originalRandom; getInjuryExposure = originalExposure;
+      const originalValue = getPlayerTradeValue;
+      getPlayerTradeValue = player => player === p ? 90 : 100;
+      const trade = tradePlayers(team, p, partner, q).accepted;
+      const cpuBuyer = G.teams[1], cpuSeller = G.teams[2];
+      const cpuOut = cpuBuyer.roster.find(p => p.squad === "ACTIVE");
+      const cpuIn = cpuSeller.roster.find(p => p.squad === "ACTIVE");
+      getPlayerTradeValue = player => player === cpuOut ? 90 : 100;
+      const cpuTrade = tradePlayers(cpuBuyer, cpuOut, cpuSeller, cpuIn).accepted;
+      getPlayerTradeValue = originalValue;
+      team.owner.mandate = "Rebuild/Develop"; team.owner.approval = 0;
+      team.owner.seasonOpeningCash = 100000; team.owner.annualStaffBudget = 0; team.wins = 6;
+      G.gmProfile.gmXp = 0; G.gmProfile.contract.yearsRemaining = 3;
+      accountGmSeason();
+      return { injured, brutalOnly, trade, cpuTrade, offer:G.gmProfile.jobOffer && G.gmProfile.jobOffer.type, xp:G.gmProfile.gmXp };
+    })())`, context));
+    assert.equal(result.injured, preset !== "front_office");
+    assert.equal(result.brutalOnly, preset === "blind_gm");
+    assert.equal(result.trade, preset !== "blind_gm");
+    assert.equal(result.cpuTrade, true);
+    assert.equal(result.offer, preset === "front_office" ? null : "new-team");
+    assert.equal(result.xp, 90);
+  }
+});
+
 test("auto-restructure clauses require loyal elite players on long-term extensions", async () => {
   const context = await createGame();
   const run = script => vm.runInContext(script, context);
@@ -2206,13 +2412,13 @@ test("draft tiers, regions and hidden archetypes have bounded class populations"
     const baggage = players.filter(p => p.hiddenTraits.includes("OffFieldBaggage"));
     const warriors = players.filter(p => p.hiddenTraits.includes("WorkoutWarrior"));
     return {
-      first: players.filter(p => p.ovr >= 75).length,
-      starters: players.filter(p => p.ovr >= 69 && p.ovr < 75).length,
-      depth: players.filter(p => p.ovr >= 63 && p.ovr < 69).length,
+      first: players.filter(p => !p.isMaskedSleeper && p.ovr >= 75).length,
+      starters: players.filter(p => !p.isMaskedSleeper && p.ovr >= 69 && p.ovr < 75).length,
+      depth: players.filter(p => !p.isMaskedSleeper && p.ovr >= 63 && p.ovr < 69).length,
       regions: players.every(p => STAFF_REGIONS.includes(p.collegeRegion)),
       chips: chips.length,
-      chipValid: chips.every(p => (!p.projectedRound || p.projectedRound >= 5) &&
-        p.ovr >= 58 && p.ovr <= 64 && p.pot >= 80 && p.pot <= 88),
+      chipValid: chips.every(p => p.projectedRound >= 5 && p.projectedRound <= 7 && p.isMaskedSleeper &&
+        p.maskedOvr >= 57 && p.maskedOvr <= 63 && p.ovr >= 71 && p.ovr <= 77 && p.pot >= 80 && p.pot <= 88),
       baggage: baggage.length,
       baggageValid: baggage.every(p => p.projectedRound <= 2 && p.combine.grade >= 80),
       warriors: warriors.length,
@@ -2222,7 +2428,7 @@ test("draft tiers, regions and hidden archetypes have bounded class populations"
   })()`, context)));
   assert.equal(result.first, 20);
   assert.equal(result.starters, 45);
-  assert.ok(result.depth >= 92 && result.depth <= 98);
+  assert.ok(result.depth >= 89 && result.depth <= 98);
   assert.equal(result.regions, true);
   assert.equal(result.chips, 3);
   assert.equal(result.chipValid, true);
@@ -2275,7 +2481,7 @@ test("scouting is team-specific, staff-driven and interviews reveal only within 
     return { beforeLeak: /ChipOnShoulder|OffFieldBaggage|WorkoutWarrior/.test(boardBefore),
       locked: boardBefore.includes("Combine: Locked"),
       afterReveal: boardAfter.includes("WorkoutWarrior"), progress,
-      exactOvr: report.ovrRange[0] === prospect.ovr && report.ovrRange[1] === prospect.ovr,
+      exactOvr: report.ovrRange[0] === displayedOvr(prospect) && report.ovrRange[1] === displayedOvr(prospect),
       exactPot: report.potRange[0] === prospect.pot && report.potRange[1] === prospect.pot,
       combine: report.combineUnlocked, medical: report.medicalUnlocked,
       otherTeam: getProspectScoutingReport((team.id + 1) % 32, prospect.id).interviewed,
