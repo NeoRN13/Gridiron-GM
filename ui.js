@@ -250,6 +250,7 @@ async function loadSaveSlot(slotId) {
   await saveGame();
   currentTab = "hub";
   render();
+  if (G.phase === "OFFSEASON" && G.offseasonStage === "FREE_AGENCY") showNextUserOfferSheet();
 }
 
 async function deleteSaveSlot(slotId) {
@@ -573,7 +574,15 @@ function viewFreeAgents() {
     .slice(0, 60);
   const positions = ["ALL", ...Object.keys(POS_TARGETS)];
   const offSeason = G.phase === "OFFSEASON";
+  const pendingSheets = (G.offerSheets || []).filter(sheet =>
+    sheet.status === "PENDING" && sheet.originalTeamId === G.userTeamId);
   return `
+    ${pendingSheets.length ? `<div class="card"><div class="card-header"><span>Offer Sheets Awaiting Your Decision</span></div>
+      ${pendingSheets.map(sheet => {
+        const player = G.freeAgents.find(candidate => candidate.id === sheet.playerId);
+        return player ? `<div class="row"><span>${escapeGmText(player.name)} • ${fmtM(sheet.capHit)}/yr</span>
+          <button class="sm" onclick="openOfferSheetModal('${sheet.id}')">Review Offer</button></div>` : "";
+      }).join("")}</div>` : ""}
     <div class="card">
       <div class="card-header"><span>${offSeason ? G.year + 1 : G.year} Free Agent Market</span><span class="badge">${(G.freeAgents || []).length} available</span></div>
       <p class="sub-meta">${offSeason
@@ -595,17 +604,41 @@ function viewFreeAgents() {
             <div class="row">
               <div>
                 <b><span class="badge">${player.pos}</span> ${player.name}</b>
-                <div class="sub-meta">Age ${player.age} • OVR ${player.ovr} • Ask ${fmtM(ask.marketAav)}/yr • ${ask.years} years</div>
+                <div class="sub-meta">Age ${player.age} • OVR ${player.ovr} • Ask ${fmtM(ask.marketAav)}/yr • ${ask.years} years${player.freeAgentRights ? ` • ${player.freeAgentRights.type} rights` : ""}</div>
                 <div class="sub-meta">Priorities: ${preferenceLabels.slice(0, 2).map(item => item[1]).join(", ")}</div>
               </div>
               <button class="sm ${isResigning ? "success" : ""}" onclick="openFreeAgentNegotiationModal('${player.id}')">
-                ${isResigning ? "Re-sign" : "Negotiate"}
+                ${isResigning ? "Re-sign" : player.freeAgentRights ? "Offer Sheet" : "Negotiate"}
               </button>
             </div>`;
         }).join("") : `<div class="sub-meta">No players are available at this position.</div>`}
       ` : ""}
     </div>
   `;
+}
+
+function openOfferSheetModal(sheetId) {
+  const sheet = (G.offerSheets || []).find(candidate =>
+    candidate.id === sheetId && candidate.status === "PENDING" && candidate.originalTeamId === G.userTeamId);
+  if (!sheet) return;
+  const player = G.freeAgents.find(candidate => candidate.id === sheet.playerId);
+  if (!player) return;
+  const signingTeam = G.teams[sheet.signingTeamId];
+  const compensation = sheet.compensation.length
+    ? sheet.compensation.map(pick => `${pick.year} round ${pick.round}`).join(", ")
+    : "No draft-pick compensation";
+  openModal(`<h3>Offer Sheet: ${escapeGmText(player.name)}</h3>
+    <p>${escapeGmText(signingTeam.city)} offers ${sheet.offer.years} years at ${fmtM(sheet.offer.baseSalary)} base per year, with ${fmtM(sheet.offer.signingBonus)} signing bonus.</p>
+    <p>Declining transfers: ${escapeGmText(compensation)}.</p>
+    <button class="success" onclick="resolveUserOfferSheet('${sheet.id}', true)">Match Offer</button>
+    <button class="danger" onclick="resolveUserOfferSheet('${sheet.id}', false)">Decline &amp; Collect Compensation</button>
+    <button class="secondary" onclick="closeModal()">Decide Later</button>`);
+}
+
+function showNextUserOfferSheet() {
+  const sheet = (G.offerSheets || []).find(candidate =>
+    candidate.status === "PENDING" && candidate.originalTeamId === G.userTeamId);
+  if (sheet) openOfferSheetModal(sheet.id);
 }
 
 function viewContractDecisions() {
@@ -631,6 +664,10 @@ function viewContractDecisions() {
         ? 0.3
         : player.contract.baseSalary + player.contract.proratedBonus;
       const ask = player.squad === "PS" ? null : getPlayerAskingTerms(player);
+      const classification = getFreeAgentClassification(player);
+      const tenders = classification === "ERFA" ? [["ERFA", "Exclusive rights"]] :
+        classification === "RFA" ? [["FIRST", "First-round tender"], ["SECOND", "Second-round tender"],
+          ["ORIGINAL", "Original-round tender"], ["ROFR", "Right of first refusal"]] : [];
       return `
         <div class="card">
           <div class="row">
@@ -649,6 +686,10 @@ function viewContractDecisions() {
             ${player.squad === "PS"
               ? `<button class="success" onclick="reSignPracticeSquadPlayer('${player.id}')">Keep on Practice Squad</button>`
               : `<button class="success" onclick="openFreeAgentNegotiationModal('${player.id}', true)">Negotiate Re-signing</button>`}
+            ${player.squad === "ACTIVE" ? `
+              ${tenders.map(([type, label]) => `<button class="secondary" onclick="applyUserFreeAgentRights('${player.id}', '${type}')">${label}: ${fmtM(getRightsSalary(player, type))}</button>`).join("")}
+              <button class="secondary" ${team.taggedOffseasonYear === G.year + 1 ? "disabled" : ""} onclick="applyUserFreeAgentRights('${player.id}', 'FRANCHISE')">Non-exclusive franchise tag: ${fmtM(getRightsSalary(player, "FRANCHISE"))}</button>
+              <button class="secondary" ${team.taggedOffseasonYear === G.year + 1 ? "disabled" : ""} onclick="applyUserFreeAgentRights('${player.id}', 'TRANSITION')">Transition tag: ${fmtM(getRightsSalary(player, "TRANSITION"))}</button>` : ""}
             <button class="danger" onclick="confirmReleaseExpiringPlayer('${player.id}')">Release to Free Agency</button>
           </div>
         </div>`;
@@ -900,7 +941,9 @@ function viewFinances() {
       <div class="row"><span>League Base Cap (Revenue Indexed)</span><b>${fmtM(cap.baseCap)}</b></div>
       <div class="row"><span>Prior Year Cap Rollover</span><b style="color:var(--green)">+${fmtM(cap.rollover)}</b></div>
       <div class="row"><span>Effective Team Cap</span><b>${fmtM(cap.effectiveCap)}</b></div>
-      <div class="row"><span>Active 53-Man Commitments</span><span>${fmtM(cap.activeCap)}</span></div>
+      <div class="row"><span>Active and Reserved Commitments</span><span>${fmtM(cap.activeCap)}</span></div>
+      ${cap.rightsCap ? `<div class="row"><span>Included: Tender and Tag Holds</span><span>${fmtM(cap.rightsCap)}</span></div>` : ""}
+      ${cap.offerSheetCap ? `<div class="row"><span>Included: Offer Sheet Holds</span><span>${fmtM(cap.offerSheetCap)}</span></div>` : ""}
       <div class="row"><span>Practice Squad (16)</span><span>${fmtM(cap.psCap)}</span></div>
       <div class="row"><span>Current Year Dead Cap</span><span style="color:var(--red)">${fmtM(cap.deadCapCurrent)}</span></div>
       <div class="row"><span>Next Year Dead Cap (Post-June 1)</span><span style="color:var(--yellow)">${fmtM(cap.deadCapNext)}</span></div>

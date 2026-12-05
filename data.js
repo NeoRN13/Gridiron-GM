@@ -1144,15 +1144,25 @@ function saveGame() {
 
 function getTeamCapInfo(team) {
   const effectiveCap = round1(G.leagueBaseCap + team.rolloverCap);
-  let activeCap = 0, psCap = 0;
+  let activeCap = 0, psCap = 0, rightsCap = 0, offerSheetCap = 0;
   team.roster.forEach(p => {
     if (p.squad === "PS") psCap += 0.3;
     else activeCap += p.contract.baseSalary + p.contract.proratedBonus;
   });
+  (G.freeAgents || []).forEach(player => {
+    if (player.freeAgentRights && player.freeAgentRights.teamId === team.id) {
+      rightsCap += player.freeAgentRights.salary;
+    }
+  });
+  (G.offerSheets || []).forEach(sheet => {
+    if (sheet.status === "PENDING" && sheet.signingTeamId === team.id) offerSheetCap += sheet.capHit;
+  });
+  activeCap += rightsCap + offerSheetCap;
   const totalUsed = round1(activeCap + psCap + team.deadCapCurrent);
   return {
     baseCap: G.leagueBaseCap, rollover: team.rolloverCap, effectiveCap,
     activeCap: round1(activeCap), psCap: round1(psCap),
+    rightsCap: round1(rightsCap), offerSheetCap: round1(offerSheetCap),
     deadCapCurrent: round1(team.deadCapCurrent), deadCapNext: round1(team.deadCapNext),
     totalUsed, space: round1(effectiveCap - totalUsed)
   };
@@ -1167,8 +1177,10 @@ function getCutDeadCap(player) {
     ? contract.baseSalaryAfterRestructure : contract.baseSalary;
   const rollingBase = vestedYears > 0
     ? contract.baseSalary + Math.max(0, vestedYears - 1) * futureBase : 0;
+  const scheduledBase = Array.isArray(contract.guaranteedBaseSchedule)
+    ? contract.guaranteedBaseSchedule.reduce((sum, amount) => sum + amount, 0) : 0;
   const guaranteedBase = round1(Math.max(rollingBase,
-    (contract.guaranteedAmount || 0) - remainingBonus, 0));
+    scheduledBase, (contract.guaranteedAmount || 0) - remainingBonus, 0));
   const totalAccel = round1(remainingBonus + guaranteedBase);
   const currentHit = round1(player.contract.baseSalary + perYr);
   return {
