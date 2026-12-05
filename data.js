@@ -15,13 +15,14 @@ const GM_HANDBOOK_SECTIONS = [
   { title: "Season & Roster", entries: [
     { title: "Schedule and playoffs", text: "Play 17 games over 18 weeks with one bye. Fourteen teams reach the playoffs; the top seed in each conference gets a first-round bye." },
     { title: "Standings and trades", text: "z marks the top seed, y a division winner, x a playoff berth and e elimination. Player and draft-pick trades close after Week 9 and reopen in the offseason." },
-    { title: "Roster and youth", text: "Manage a 53-player active roster and 16-player practice squad. Late-season youth rotation can be automatic, always on or off." },
+    { title: "Roster and youth", text: "Carry up to 90 players from the draft through camp, then cut to 53 active players and a 16-player practice squad. Players with fewer than four accrued seasons pass through waivers before joining the practice squad. Late-season youth rotation can be automatic, always on or off." },
     { title: "Injured reserve", text: "Eligible players need at least four weeks remaining on their injury. They must spend four calendar weeks on IR and recover before activation; each team gets eight returns per season." }
   ] },
   { title: "Cap & Contracts", entries: [
     { title: "Restructures and void years", text: "Convert eligible unpaid base salary and roster bonus into prorated bonus once per player per league year. Add up to four void years; an extension before expiration can carry forward the remaining bonus." },
     { title: "Clauses and guarantees", text: "A re-signing extension of at least three years can offer an auto-restructure clause to a Team Loyal player rated 90 or higher who is not a Mercenary. Rolling guarantees vest the current and next active year's base pay." },
-    { title: "Cap management", text: "Cuts and trades share two Post-June 1 designations per team each year. Unused cap space rolls over without a fixed limit. Teams must meet a 90% cash-spending floor over each complete three-year window." },
+    { title: "Cap management", text: "Cuts and trades share two Post-June 1 designations per team each year. Unused cap space rolls over without a fixed limit. Teams must meet a 90% cash-spending floor over each complete three-year window; signing bonuses count in full in the year paid." },
+    { title: "Contract structures", text: "Choose balanced, front-loaded or back-loaded pay. Front-loaded offers convert 60% of eligible base pay above the minimum to a signing bonus; back-loaded offers require at least two years and raise base pay after the first year." },
     { title: "Rights and compensation", text: "Use franchise or transition tags and ERFA or RFA tenders; protected players can receive offer sheets. Qualifying net free-agent losses can earn up to four compensatory picks per team in rounds 3-7." }
   ] },
   { title: "Scouting, Draft & Progression", entries: [
@@ -154,7 +155,37 @@ const PLAYER_STAT_KEYS = ["games","starts","snaps","fgMade","passAtt","passCmp",
 const PLAYER_ACCOLADE_KEYS = ["mvps","opoys","dpoys","oroys","droys","cpoys","allLeagueFirst","allLeagueSecond","allStarSelections","championships"];
 const FIRST_NAMES = ["Alden","Bran","Caius","Corven","Dael","Emric","Fen","Garrick","Hollis","Iven","Joric","Kael","Lennox","Marek","Nolan","Orin","Perrin","Quill","Riven","Silas","Tavian","Ulric","Vesper","Wilder","Xander","Yoren","Zane","Zevin"];
 const LAST_NAMES = ["Arden","Blackthorn","Brightwell","Calder","Dunmar","Everett","Fairwind","Gale","Hawthorne","Iverson","Jaxley","Kestrel","Larkspur","Marlow","North","Oakley","Pryce","Quarry","Redmond","Stonefield","Talis","Vale","Weston","Whitlock","York","Zander"];
+["Aver","Bren","Cadr","Daven","Evir","Farin","Galen","Harven","Ivar","Jev","Korin","Lorin","Maven","Norven","Orren","Pavin","Rell","Savin","Toren","Varen"].forEach(prefix =>
+  ["an","en","ic","or","us"].forEach(suffix => FIRST_NAMES.push(prefix + suffix)));
+["Ash","Birch","Cinder","Dusk","Elder","Fallow","Glade","Hollow","Iron","Juniper","Keen","Light","Moss","North","Oaken","Pine","River","Silver","Thorn","Willow"].forEach(prefix =>
+  ["barrow","brook","crest","field","grove","haven","ridge","vale"].forEach(suffix => LAST_NAMES.push(prefix + suffix)));
 const generateFictionalName = () => `${pick(FIRST_NAMES)} ${pick(LAST_NAMES)}`;
+
+function getReservedPlayerNames(state) {
+  const names = new Set([
+    ...Object.values(HISTORICAL_RECORDS_SEED).flat().map(entry => entry.name),
+    ...INAUGURAL_HOF_SEED.map(entry => entry.name)
+  ]);
+  if (state) {
+    [...(state.teams || []).flatMap(team => team.roster || []), ...(state.freeAgents || []),
+      ...(state.draftClass || [])].forEach(player => { if (player && player.name) names.add(player.name); });
+    const history = state.leagueHistory || {};
+    (history.hallOfFame || []).forEach(player => { if (player.name) names.add(player.name); });
+  }
+  return names;
+}
+
+function generateUniquePlayerName(names) {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const name = generateFictionalName();
+    if (!names.has(name)) { names.add(name); return name; }
+  }
+  for (const first of FIRST_NAMES) for (const last of LAST_NAMES) {
+    const name = `${first} ${last}`;
+    if (!names.has(name)) { names.add(name); return name; }
+  }
+  throw new Error("The fictional player name pool is exhausted.");
+}
 const TEAM_SCHEMES = {
   offense: ["West Coast Zone","West Coast Spread","Air Raid","Ground and Pound","Vertical Play-Action"],
   defenseFront: ["Disguise 3-4","4-2-5 Nickel Match","Aggressive 4-3 Wide-9","Multiple Hybrid"],
@@ -632,7 +663,7 @@ function ensureContractTraits(player) {
   return player.traits;
 }
 
-function genPlayer(pos, isRookie = false, tier = "depth") {
+function genPlayer(pos, isRookie = false, tier = "depth", names = getReservedPlayerNames(G)) {
   const age = isRookie ? rand(21, 23) : rand(22, 33);
   const archetype = POSITION_ARCHETYPES[pos];
   if (!archetype) throw new Error(`Unknown player position "${pos}".`);
@@ -652,7 +683,7 @@ function genPlayer(pos, isRookie = false, tier = "depth") {
 
   return {
     id: "p_" + Math.random().toString(36).slice(2, 10),
-    name: pick(FIRST_NAMES) + " " + pick(LAST_NAMES),
+    name: generateUniquePlayerName(names),
     pos, age, ovr: baseOvr, pot, accruedSeasons: isRookie ? 0 : Math.max(0, age - 22),
     motivationArchetype: generateMotivationArchetype(),
     discipline: rand(45, 95),
@@ -681,6 +712,29 @@ function genPlayer(pos, isRookie = false, tier = "depth") {
     careerStatsLastAddedYear: null,
     lastSeasonYear: null
   };
+}
+
+function ensureInitialFreeAgents(state) {
+  if (!state || state.year !== 2026 || state.initialFreeAgentsInitialized ||
+      state.phase === "OFFSEASON" || state.phase === "CONTRACT_DECISIONS") return;
+  if (!Array.isArray(state.freeAgents)) state.freeAgents = [];
+  if (!state.freeAgents.length) {
+    const names = getReservedPlayerNames(state);
+    const positions = Object.keys(POS_TARGETS);
+    for (let index = 0; index < 100; index++) {
+      const pos = positions[index % positions.length];
+      const player = genPlayer(pos, false, "depth", names);
+      const specialist = index < positions.length && ["K", "P", "LS"].includes(pos);
+      player.age = specialist ? rand(31, 35) : index % 3 === 0 ? rand(21, 24) : rand(25, 33);
+      player.accruedSeasons = Math.max(0, player.age - 22);
+      player.ovr = specialist ? rand(78, 81) : rand(60, 77);
+      player.pot = Math.max(player.ovr, Math.min(99, player.ovr + (player.age <= 24 ? rand(5, 16) : rand(0, 5))));
+      player.contract = { yearsLeft: 0, originalYears: 0, baseSalary: 0, proratedBonus: 0 };
+      player.previousTeamId = null;
+      state.freeAgents.push(player);
+    }
+  }
+  state.initialFreeAgentsInitialized = true;
 }
 
 const DRAFT_ROUND_PROFILES = [
@@ -748,13 +802,13 @@ function genCombineResults(pos) {
   };
 }
 
-function genDraftProspect(year, projectedRound, projectedPick) {
+function genDraftProspect(year, projectedRound, projectedPick, names = getReservedPlayerNames(G)) {
   const profile = projectedRound
     ? DRAFT_ROUND_PROFILES[projectedRound]
     : { ovr: [48, 57], pot: [56, 70], grade: [28, 46] };
   const specialTeamsProspect = (projectedRound >= 6 || !projectedRound) && Math.random() < 0.08;
   const pos = specialTeamsProspect ? pick(DRAFT_SPECIAL_POSITIONS) : pick(DRAFT_POSITION_POOL);
-  const prospect = genPlayer(pos, true, "depth");
+  const prospect = genPlayer(pos, true, "depth", names);
   const combine = genCombineResults(pos);
   const isLateRoundGem = projectedRound >= 5 && Math.random() < 0.02;
   const footballIQ = rand(40, 95);
@@ -772,7 +826,10 @@ function genDraftProspect(year, projectedRound, projectedPick) {
   const ratings = getDraftProspectRatings(
     baseOvr, basePot, combine, footballIQ, gameSpeed, developmentImpact, isLateRoundGem
   );
-  const ovr = ratings.ovr;
+  const bounds = projectedRound === 1 ? [73, projectedPick <= 5 && Math.random() < 0.1 ? 84 : 82] :
+    projectedRound === 2 ? [68, 76] : projectedRound === 3 ? [64, 72] :
+      projectedRound ? [56, 68] : [48, 62];
+  const ovr = Math.max(bounds[0], Math.min(bounds[1], ratings.ovr));
   const pot = ratings.pot;
   const consensusGrade = Math.min(99, Math.max(20,
     rand(profile.grade[0], profile.grade[1]) + Math.round((combine.grade - 50) * 0.08) -
@@ -786,6 +843,7 @@ function genDraftProspect(year, projectedRound, projectedPick) {
   prospect.developmentTrait = developmentTrait;
   prospect.projectedRound = projectedRound;
   prospect.projectedPick = projectedPick;
+  prospect.maximumInitialOvr = bounds[1];
   prospect.draftable = Boolean(projectedRound);
   prospect.draftYear = year;
   prospect.draftGrade = consensusGrade;
@@ -801,33 +859,32 @@ function genDraftProspect(year, projectedRound, projectedPick) {
   return prospect;
 }
 
-function genDraftClass(year) {
+function genDraftClass(year, names = getReservedPlayerNames(G)) {
   const prospects = [];
   for (let round = 1; round <= 7; round++) {
     for (let pickNumber = 1; pickNumber <= 32; pickNumber++) {
-      prospects.push(genDraftProspect(year, round, pickNumber));
+      prospects.push(genDraftProspect(year, round, pickNumber, names));
     }
   }
   for (let pickNumber = 33; pickNumber <= 64; pickNumber++) {
-    prospects.push(genDraftProspect(year, 7, pickNumber));
+    prospects.push(genDraftProspect(year, 7, pickNumber, names));
   }
   for (let pickNumber = 1; pickNumber <= 44; pickNumber++) {
-    prospects.push(genDraftProspect(year, null, pickNumber));
+    prospects.push(genDraftProspect(year, null, pickNumber, names));
   }
   const surges = STAFF_REGIONS.slice().sort(() => Math.random() - 0.5).slice(0, rand(1, 2));
   const surgePositions = {
     Southeast: ["WR","CB"], Midwest: ["OL","DL"],
     West: ["QB","WR"], Northeast: ["LB","S"]
   };
-  prospects.forEach((prospect, index) => {
+  prospects.forEach(prospect => {
     prospect.collegeRegion = pick(STAFF_REGIONS);
     prospect.medicalGrade = rand(50, 99);
     const boost = surges.includes(prospect.collegeRegion) &&
       surgePositions[prospect.collegeRegion].includes(prospect.pos) ? 2 : 0;
-    const tier = index < 20 ? [75, 80] : index < 65 ? [69, 74] :
-      index < 160 ? [63, 68] : [48, 62];
-    prospect.ovr = Math.min(tier[1], rand(tier[0], tier[1]) + boost);
-    prospect.pot = Math.max(prospect.ovr, Math.min(95, prospect.ovr + rand(4, 17) + boost));
+    prospect.ovr = prospect.maximumInitialOvr === 84 ? rand(83, 84) :
+      Math.min(prospect.maximumInitialOvr, prospect.ovr + boost);
+    prospect.pot = Math.max(prospect.ovr, Math.min(99, prospect.pot + boost));
     prospect.lateRoundGem = false;
   });
   const choose = (pool, count) => pool.sort(() => Math.random() - 0.5).slice(0, count);
@@ -860,6 +917,13 @@ function genDraftClass(year) {
       prospect.combine.shuttle = 4;
       prospect.draftGrade = Math.min(99, prospect.draftGrade + 5);
     });
+  prospects.forEach(prospect => {
+    if (!prospect.projectedRound || prospect.isMaskedSleeper) return;
+    const min = prospect.projectedRound === 1 ? 73 : prospect.projectedRound === 2 ? 68 :
+      prospect.projectedRound === 3 ? 64 : 56;
+    prospect.ovr = Math.max(min, Math.min(prospect.maximumInitialOvr, prospect.ovr));
+    prospect.pot = Math.max(prospect.ovr, prospect.pot);
+  });
   prospects.sort((a, b) => b.draftGrade - a.draftGrade);
   prospects.forEach((prospect, index) => { prospect.consensusRank = index + 1; });
   return prospects;
@@ -1164,6 +1228,7 @@ function ensureScheduleGameDays(schedule) {
 
 function initNewLeague(userTeamIdx = 31, settings = null) {
   const baseCap = 255.0;
+  const playerNames = getReservedPlayerNames(null);
   const starEligible = ["QB","RB","WR","TE","OL","DL","LB","CB","S"];
   const teams = TEAMS_DATA.map((t, idx) => {
     const roster = [];
@@ -1174,7 +1239,7 @@ function initNewLeague(userTeamIdx = 31, settings = null) {
         let tier = "depth";
         if (i === 0 && starPositions.includes(pos)) tier = "star";
         else if (i === 0 || (i === 1 && count >= 6 && Math.random() < 0.45)) tier = "starter";
-        const p = genPlayer(pos, false, tier);
+        const p = genPlayer(pos, false, tier, playerNames);
         if (["K","P","LS"].includes(pos)) {
           p.ovr = rand(65, 78);
           p.contract.baseSalary = round1(rand(0.9, 2.2));
@@ -1186,12 +1251,22 @@ function initNewLeague(userTeamIdx = 31, settings = null) {
 
     const psPositions = ["QB","RB","WR","WR","TE","OL","OL","OL","DL","DL","LB","LB","CB","CB","S","WR"];
     psPositions.forEach(pos => {
-      const p = genPlayer(pos, false, "depth");
+      const p = genPlayer(pos, false, "depth", playerNames);
       p.age = rand(21, 25);
       p.pot = Math.min(86, p.ovr + rand(8, 16));
       p.squad = "PS";
       p.contract = { yearsLeft: 1, baseSalary: 0.3, proratedBonus: 0, originalYears: 1 };
       roster.push(p);
+    });
+
+    const active = roster.filter(player => player.squad === "ACTIVE");
+    const payroll = active.reduce((sum, player) => sum + player.contract.baseSalary, 0);
+    const proration = active.reduce((sum, player) => sum + player.contract.proratedBonus, 0);
+    const salaryFactor = baseCap * 0.84 / payroll;
+    const bonusFactor = baseCap * 0.04 / proration;
+    active.forEach(player => {
+      player.contract.baseSalary = round1(player.contract.baseSalary * salaryFactor);
+      player.contract.proratedBonus = round1(player.contract.proratedBonus * bonusFactor);
     });
 
     const staff = createTeamStaff();
@@ -1225,13 +1300,14 @@ function initNewLeague(userTeamIdx = 31, settings = null) {
     pendingContractDecisions: [], pendingSeasonRollover: null,
     leagueBaseCap: baseCap, leagueRevenueIndex: 1.0,
     teams, schedule: generateSchedule(teams),
-    lastWeekLogs: [], draftClass: genDraftClass(2027), draftPickIdx: 0,
+    lastWeekLogs: [], draftClass: genDraftClass(2027, playerNames), draftPickIdx: 0,
     draftYear: null, draftPicks: [], draftHistory: [], draftTradeHistory: [], draftTradeOffers: [],
     scoutingReports: {}, gmProfile: createGmProfile({ teamId:userTeamIdx }), gmLineage: [],
     gmOwner: { approval: 50, directive: "Win at least 9 regular-season games" },
     news: ["2026 Season Ready! Manage your 53-man active roster, 16-man practice squad, cap rollover, and stadium revenue."]
   };
   ensureSettingsDefaults(G);
+  ensureInitialFreeAgents(G);
   G.scoutingReports = createScoutingReports(G.teams, G.draftClass);
   ensureHistoricalSeeds(G);
   G.teams.forEach(team => { ensureTeamGameplayState(team); applyTrainingCampWear(team, G.year); });
@@ -1409,12 +1485,14 @@ function getCutDeadCap(player) {
   const vestedYears = Math.min(contract.yearsLeft, contract.guaranteedBaseYears || 0);
   const futureBase = Number.isFinite(contract.baseSalaryAfterRestructure)
     ? contract.baseSalaryAfterRestructure : contract.baseSalary;
-  const rollingBase = vestedYears > 0
-    ? contract.baseSalary + Math.max(0, vestedYears - 1) * futureBase : 0;
-  const scheduledBase = Array.isArray(contract.guaranteedBaseSchedule)
-    ? contract.guaranteedBaseSchedule.reduce((sum, amount) => sum + amount, 0) : 0;
-  const guaranteedBase = roundMoney(Math.max(rollingBase,
-    scheduledBase, (contract.guaranteedAmount || 0) - remainingBonus, 0));
+  const guaranteedSchedule = Array.isArray(contract.guaranteedBaseSchedule) ? contract.guaranteedBaseSchedule : [];
+  const guaranteedByYear = Array.from({ length: Math.max(vestedYears, guaranteedSchedule.length) }, (_, index) => {
+    const salary = index === 0 ? contract.baseSalary : Array.isArray(contract.baseSalarySchedule)
+      ? contract.baseSalarySchedule[index] || 0 : futureBase;
+    return Math.max(index < vestedYears ? salary : 0, guaranteedSchedule[index] || 0);
+  }).reduce((sum, amount) => sum + amount, 0);
+  const guaranteedBase = roundMoney(Math.max(guaranteedByYear,
+    (contract.guaranteedAmount || 0) - remainingBonus, 0));
   const year = getCurrentPlayerPaymentYear();
   const paidBonuses = (contract.rosterBonusPaidYear === year ? contract.rosterBonus || 0 : 0) +
     (contract.workoutBonusPaidYear === year ? contract.workoutBonus || 0 : 0);

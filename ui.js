@@ -128,6 +128,7 @@ function renderHeader() {
     RESIGNING: "February — Re-signing Window",
     FREE_AGENCY: "March — Free Agency",
     DRAFT: "April — League Draft",
+    POST_DRAFT: "Post-Draft — Camp Roster",
     FINAL_ROSTER: "Summer — Final Roster Period"
   };
   const seasonStatus = G.phase === "REGULAR" ? `Week ${G.week}` :
@@ -193,6 +194,7 @@ function viewTitleScreen(slots) {
       RESIGNING: "February — Re-signing",
       FREE_AGENCY: "March — Free Agency",
       DRAFT: "April — Draft",
+      POST_DRAFT: "Post-Draft — Camp Roster",
       FINAL_ROSTER: "Summer — Final Roster"
     };
     const status = game.phase === "REGULAR" ? `Week ${game.week}` :
@@ -304,6 +306,7 @@ async function loadSaveSlot(slotId) {
   if (needsStaffMarket) generateStaffMarket();
   if (!Array.isArray(G.champions)) G.champions = [];
   if (!Array.isArray(G.freeAgents)) G.freeAgents = [];
+  ensureInitialFreeAgents(G);
   if (!Array.isArray(G.pendingContractDecisions)) G.pendingContractDecisions = [];
   if (typeof G.playoffs === "undefined") G.playoffs = null;
   if (!G.offseasonStage && G.phase === "CONTRACT_DECISIONS") {
@@ -316,7 +319,7 @@ async function loadSaveSlot(slotId) {
   }
   if (!Array.isArray(G.draftClass) ||
       (!G.draftClass.length &&
-        (G.phase === "CONTRACT_DECISIONS" || (G.phase === "OFFSEASON" && G.offseasonStage !== "FINAL_ROSTER"))) ||
+        (G.phase === "CONTRACT_DECISIONS" || (G.phase === "OFFSEASON" && ["FREE_AGENCY", "DRAFT"].includes(G.offseasonStage)))) ||
       (G.draftClass.length && G.draftClass.some(prospect =>
         !prospect.combine || !Number.isFinite(prospect.combine.grade) ||
         !Number.isFinite(prospect.combine.forty) || !Number.isFinite(prospect.draftGrade) ||
@@ -655,7 +658,7 @@ function viewHub() {
       nextMatchHtml = `
         <div class="card">
           <div class="card-header"><span>Week ${G.week}</span><span class="badge ps">Bye Week</span></div>
-          <button style="width:100%" onclick="simWeek()">Simulate Week ${G.week}</button>
+          <button style="width:100%" onclick="requestAdvanceWeek()">Simulate Week ${G.week}</button>
         </div>`;
     } else {
       const opp = G.teams[g.homeId === G.userTeamId ? g.awayId : g.homeId];
@@ -664,7 +667,7 @@ function viewHub() {
         <div class="card">
           <div class="card-header"><span>Week ${G.week} Matchup</span><span class="badge">${loc} ${opp.city} ${opp.name} (${opp.wins}-${opp.losses})</span></div>
           ${injuredStarterAlert(t)}
-          <button style="width:100%" onclick="simWeek()">Simulate Week ${G.week}</button>
+          <button style="width:100%" onclick="requestAdvanceWeek()">Simulate Week ${G.week}</button>
         </div>`;
     }
   } else if (G.phase === "POSTSEASON" && G.playoffs) {
@@ -712,15 +715,29 @@ function viewHub() {
         <button style="width:100%" onclick="switchTab('draft')">Open Draft Board</button>
         ${draftComplete ? `<button class="success" style="width:100%;margin-top:8px" onclick="advanceOffseasonStage()">Finish Draft Weekend</button>` : ""}
       </div>`;
+  } else if (G.phase === "OFFSEASON" && G.offseasonStage === "POST_DRAFT") {
+    const picks = (G.draftHistory || []).filter(pick => pick.year === G.year + 1 && pick.teamId === t.id);
+    nextMatchHtml = `
+      <div class="card">
+        <div class="card-header"><span>Post-Draft Recap &amp; Camp Roster</span><span class="badge">${getRosterSlotCount(t)}/90</span></div>
+        <p>Your draft picks:</p>
+        ${picks.length ? picks.map(pick => `<div class="row"><span>Round ${pick.round}, pick ${pick.pick}</span><b>${escapeGmText(pick.pos)} ${escapeGmText(pick.playerName)}</b></div>`).join("") : `<p class="sub-meta">No selections this year.</p>`}
+        <label>Camp intensity <select onchange="setCampIntensity(this.value)">
+          <option value="normal" ${t.campIntensity === "normal" ? "selected" : ""}>Normal</option>
+          <option value="high" ${t.campIntensity === "high" ? "selected" : ""}>High</option>
+        </select></label>
+        <button class="success" style="width:100%" onclick="runSummerCamp()">Start Summer Camp</button>
+      </div>`;
   } else {
     nextMatchHtml = `
       <div class="card">
         <div class="card-header"><span>Summer — Final Roster Period</span><span class="badge">${G.year + 1} Prep</span></div>
         <p style="color:var(--muted);margin-top:0">Make final roster and free-agent moves, review finances, and prepare for the regular season. Your active roster must be at 53 players before Week 1.</p>
-        <label>Camp intensity <select onchange="setCampIntensity(this.value)">
+        ${t.campWearYear === G.year + 1 ? `<p class="sub-meta">Summer camp is complete.</p>` : `<label>Camp intensity <select onchange="setCampIntensity(this.value)">
           <option value="normal" ${t.campIntensity === "normal" ? "selected" : ""}>Normal</option>
           <option value="high" ${t.campIntensity === "high" ? "selected" : ""}>High</option>
-        </select></label>
+        </select></label>`}
+        <button class="secondary" style="width:100%" onclick="autoCutUserRoster()">Auto-Cut to 53</button>
         <button style="width:100%" onclick="startNextRegularSeason()">Advance to ${G.year + 1} Week 1</button>
       </div>`;
   }
@@ -733,12 +750,14 @@ function viewHub() {
   }).join("") : `<div style="color:var(--muted);font-size:12px">Simulate a week to view drive results and live penalty offenders.</div>`;
 
   return `
+    ${G.phase === "REGULAR" && G.week === 9 && isTradeWindowOpen()
+      ? `<div class="card"><b>Week 9 Trade Deadline</b><p>Trades lock after this week.</p><button class="secondary" onclick="switchTab('trade')">Open Trade Hub</button></div>` : ""}
     ${isLateSeasonYouthRotationActive(t) ? `<div class="card"><span class="badge rookie">${lateSeasonRotationLabel(t)}</span></div>` : ""}
     ${nextMatchHtml}
     ${G.progressionReport ? `<div class="card"><button class="secondary" style="width:100%" onclick="openProgressionReport()">Offseason Progression &amp; Retirement Report</button></div>` : ""}
     <div class="card"><button class="secondary" style="width:100%" onclick="returnToTitleScreen()">Save & Return to Title Screen</button></div>
     <div class="card">
-      <div class="card-header"><span>Team Snapshot</span><span>Active: ${activeCount}/53 • PS: ${psCount}/16${rookieCount ? ` • Rookies: ${rookieCount}` : ""}</span></div>
+      <div class="card-header"><span>Team Snapshot</span><span>${getRosterLimit() === 90 ? `Camp roster: ${getRosterSlotCount(t)}/90` : `Active: ${activeCount}/53`} • PS: ${psCount}/16${rookieCount ? ` • Rookies: ${rookieCount}` : ""}</span></div>
       <div class="grid-3">
         <div class="stat-box"><div class="stat-lbl">Offense</div><div class="stat-num">${ratings.off}</div></div>
         <div class="stat-box"><div class="stat-lbl">Defense</div><div class="stat-num">${ratings.def}</div></div>
@@ -754,6 +773,39 @@ function viewHub() {
       ${G.news.slice(0,4).map(n => `<div class="row" style="font-size:12px">${escapeGmText(n)}</div>`).join("")}
     </div>
   `;
+}
+
+function requestAdvanceWeek() {
+  if (G.phase === "REGULAR" && G.week === 9 && isTradeWindowOpen()) {
+    openModal(`<h3>Week 9 Trade Deadline</h3>
+      <p>Week 9 Trade Deadline: All trades lock once you advance past this week. Open Trade Hub or Advance Week anyway?</p>
+      <button class="secondary" onclick="closeModal();switchTab('trade')">Open Trade Hub</button>
+      <button class="success" onclick="confirmDeadlineAdvance()">Confirm &amp; Advance</button>`);
+    return false;
+  }
+  simWeek();
+  return true;
+}
+
+function confirmDeadlineAdvance() {
+  if (G.phase !== "REGULAR" || G.week !== 9 || !isTradeWindowOpen()) return false;
+  closeModal();
+  simWeek();
+  return true;
+}
+
+function autoCutUserRoster() {
+  if (G.phase !== "OFFSEASON" || G.offseasonStage !== "FINAL_ROSTER") return false;
+  const result = autoCutTo53(G, G.userTeamId);
+  const names = entries => entries.length ? entries.map(entry =>
+    `${escapeGmText(entry.name)} (${escapeGmText(G.teams[entry.teamId].city)})`).join(", ") : "None";
+  saveGame(); render();
+  openModal(`<h3>Roster Cutdown</h3>
+    <p>Cuts: ${names(result.cuts)}</p>
+    <p>Waiver claims: ${names(result.claimed)}</p>
+    <p>Practice squad additions: ${names(result.practiceSquad)}</p>
+    <button class="secondary" onclick="closeModal()">Close</button>`);
+  return true;
 }
 
 function setCampIntensity(value) {
@@ -810,6 +862,8 @@ function viewRoster() {
   return `
     ${viewCashFloorTracker(t)}
     ${viewInjuryReport(t)}
+    ${G.phase === "OFFSEASON" && G.offseasonStage === "FINAL_ROSTER"
+      ? `<div class="card"><button class="secondary" onclick="autoCutUserRoster()">Auto-Cut to 53</button></div>` : ""}
     <div class="card">
       <div class="grid-2" style="margin-bottom:8px">
         <select onchange="rosterFilter=this.value;render()">
@@ -925,11 +979,13 @@ function openOfferSheetModal(sheetId) {
   const player = G.freeAgents.find(candidate => candidate.id === sheet.playerId);
   if (!player) return;
   const signingTeam = G.teams[sheet.signingTeamId];
+  const effective = getEffectiveContractOffer(sheet.offer);
+  if (!effective) { alert("This offer sheet has invalid contract terms."); return; }
   const compensation = sheet.compensation.length
     ? sheet.compensation.map(pick => `${pick.year} round ${pick.round}`).join(", ")
     : "No draft-pick compensation";
   openModal(`<h3>Offer Sheet: ${escapeGmText(player.name)}</h3>
-    <p>${escapeGmText(signingTeam.city)} offers ${sheet.offer.years} years at ${fmtM(sheet.offer.baseSalary)} base per year, ${fmtM(sheet.offer.rosterBonus || 0)} roster bonus and ${fmtM(sheet.offer.workoutBonus || 0)} workout bonus per year, with ${fmtM(sheet.offer.signingBonus)} signing bonus.</p>
+    <p>${escapeGmText(signingTeam.city)} offers ${effective.years} years with annual base ${effective.baseSalarySchedule.map(fmtM).join(", ")}, ${fmtM(effective.rosterBonus || 0)} roster bonus and ${fmtM(effective.workoutBonus || 0)} workout bonus per year, with ${fmtM(effective.signingBonus)} signing bonus.</p>
     <p>Declining transfers: ${escapeGmText(compensation)}.</p>
     <button class="success" onclick="resolveUserOfferSheet('${sheet.id}', true)">Match Offer</button>
     <button class="danger" onclick="resolveUserOfferSheet('${sheet.id}', false)">Decline &amp; Collect Compensation</button>
@@ -1043,8 +1099,18 @@ function updateNegotiationPreview(playerId) {
     signingBonus: Number(document.getElementById("negSigningBonus").value),
     rosterBonus: Number(document.getElementById("negRosterBonus").value || 0),
     workoutBonus: Number(document.getElementById("negWorkoutBonus").value || 0),
+    bonusStructure: document.getElementById("negBonusStructure").value,
     voidYears: Number(document.getElementById("negVoidYears").value || 0)
   }, player);
+  const effective = getEffectiveContractOffer({
+    years: Number(document.getElementById("negYears").value),
+    baseSalary: Number(document.getElementById("negBaseSalary").value),
+    signingBonus: Number(document.getElementById("negSigningBonus").value),
+    bonusStructure: document.getElementById("negBonusStructure").value
+  });
+  document.getElementById("negEffectiveStructure").textContent = effective
+    ? `Signing bonus ${fmtM(effective.signingBonus)}; annual base: ${effective.baseSalarySchedule.map(fmtM).join(", ")}`
+    : "Enter valid terms for the selected structure.";
   document.getElementById("negCapBefore").textContent = fmtM(preview.capBefore);
   const capHitElement = document.getElementById("negCapHit");
   const capAfterElement = document.getElementById("negCapAfter");
@@ -1082,6 +1148,7 @@ function updateNegotiationPreview(playerId) {
     workoutBonus: Number(document.getElementById("negWorkoutBonus").value || 0),
     playingTimeBonus: Number(document.getElementById("negPlayingBonus").value),
     milestoneBonus: Number(document.getElementById("negMilestoneBonus").value),
+    bonusStructure: document.getElementById("negBonusStructure").value,
     voidYears: Number(document.getElementById("negVoidYears").value || 0),
     rollingGuarantee: Boolean(document.getElementById("negRollingGuarantee").checked),
     autoRestructureClause: Boolean(clause.checked)
@@ -1193,12 +1260,18 @@ function openFreeAgentNegotiationModal(playerId, isExpiringPlayer = false) {
       <label>Years<input id="negYears" type="number" min="1" max="5" step="1" value="${ask.years}" oninput="updateNegotiationPreview('${player.id}')"></label>
       <label>Base salary / year (M)<input id="negBaseSalary" type="number" min="0.1" step="0.1" value="${ask.baseSalary.toFixed(1)}" oninput="updateNegotiationPreview('${player.id}')"></label>
       <label>Signing bonus (M)<input id="negSigningBonus" type="number" min="0" step="0.1" value="${ask.signingBonus.toFixed(1)}" oninput="updateNegotiationPreview('${player.id}')"></label>
+      <label>Contract structure<select id="negBonusStructure" onchange="updateNegotiationPreview('${player.id}')">
+        <option value="standard">Balanced</option>
+        <option value="front_loaded">Front-Loaded Signing Bonus</option>
+        <option value="back_loaded">Back-Loaded</option>
+      </select></label>
       <label>Roster bonus / year (M)<input id="negRosterBonus" type="number" min="0" step="0.1" value="0" oninput="updateNegotiationPreview('${player.id}')"></label>
       <label>Workout bonus / year (M)<input id="negWorkoutBonus" type="number" min="0" step="0.1" value="0" oninput="updateNegotiationPreview('${player.id}')"></label>
       <label>Void years<input id="negVoidYears" type="number" min="0" max="4" step="1" value="0" oninput="updateNegotiationPreview('${player.id}')"></label>
       <label>Playing-time incentive / year (M)<input id="negPlayingBonus" type="number" min="0" step="0.1" value="${ask.playingTimeBonus.toFixed(1)}" oninput="updateNegotiationPreview('${player.id}')"></label>
       <label>Milestone incentive / year (M)<input id="negMilestoneBonus" type="number" min="0" step="0.1" value="${ask.milestoneBonus.toFixed(1)}" oninput="updateNegotiationPreview('${player.id}')"></label>
     </div>
+    <p id="negEffectiveStructure" class="sub-meta"></p>
     <label><input id="negAutoRestructure" type="checkbox" onchange="updateNegotiationPreview('${player.id}')"> Unilateral auto-restructure clause (Team Loyal, 90+ OVR, extension of at least 3 years)</label>
     <label><input id="negRollingGuarantee" type="checkbox" onchange="updateNegotiationPreview('${player.id}')"> Rolling guarantee (multi-year contracts)</label>
     <div class="card" style="background:var(--card-alt)">
@@ -1224,6 +1297,7 @@ function submitFreeAgentOffer(playerId) {
     years: Number(document.getElementById("negYears").value),
     baseSalary: Number(document.getElementById("negBaseSalary").value),
     signingBonus: Number(document.getElementById("negSigningBonus").value),
+    bonusStructure: document.getElementById("negBonusStructure").value,
     rosterBonus: Number(document.getElementById("negRosterBonus").value || 0),
     workoutBonus: Number(document.getElementById("negWorkoutBonus").value || 0),
     playingTimeBonus: Number(document.getElementById("negPlayingBonus").value),
@@ -1277,6 +1351,7 @@ function viewCashFloorTracker(team) {
     <div class="row"><span>Year ${window.yearInWindow} of 3 (${window.start}–${window.start + 2})</span><b>${money(window.spentDollars)} / ${unknownPast ? "Unavailable" : money(target)}</b></div>
     <div class="negotiation-meter"><div class="negotiation-meter-fill" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(progress)}" style="width:${progress}%"></div></div>
     <div class="sub-meta">${unknownPast ? "Historical cash or cap data is unavailable; no floor penalty is assessed for this incomplete window." : "Target estimates future base caps at the current base cap; actual year-end requirements use recorded caps."}</div>
+    <div class="sub-meta">Signing bonuses count 100% toward current-year cash spending.</div>
   </div>`;
 }
 
@@ -1479,25 +1554,38 @@ function draftProspect(id) {
     return false;
   }
   G.news.unshift(`${t.city} ${t.name} selected ${p.pos} ${p.name} in Round ${pick.round}, Pick ${pick.pick} (#${pick.overall}).`);
-  saveGame(); render();
+  finishDraftFromUi();
+  saveGame();
+  if (G.offseasonStage === "POST_DRAFT") switchTab("hub"); else render();
   return true;
+}
+
+function finishDraftFromUi() {
+  if (G.phase === "OFFSEASON" && G.offseasonStage === "DRAFT" &&
+      G.draftPickIdx >= G.draftPicks.length) advanceOffseasonStage();
 }
 
 function simulateDraftNextPick() {
   if (!simulateNextDraftPick()) return false;
-  saveGame(); render();
+  finishDraftFromUi();
+  saveGame();
+  if (G.offseasonStage === "POST_DRAFT") switchTab("hub"); else render();
   return true;
 }
 
 function simulateDraftToMyPick() {
   if (!runDraftToMyPick()) return false;
-  saveGame(); render();
+  finishDraftFromUi();
+  saveGame();
+  if (G.offseasonStage === "POST_DRAFT") switchTab("hub"); else render();
   return true;
 }
 
 function simulateDraftRound() {
   if (!simulateDraftCurrentRound()) return false;
-  saveGame(); render();
+  finishDraftFromUi();
+  saveGame();
+  if (G.offseasonStage === "POST_DRAFT") switchTab("hub"); else render();
   return true;
 }
 

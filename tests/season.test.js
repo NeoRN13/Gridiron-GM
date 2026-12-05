@@ -4,6 +4,226 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 
+test("new league has calibrated payroll, unique fictional players, and an idempotent initial market", async () => {
+  const context = await createGame();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    G.leagueBaseCap = 255;
+    const payrolls = G.teams.map(team => team.roster.filter(p => p.squad === "ACTIVE")
+      .reduce((sum, p) => sum + getPlayerContractCapHit(p), 0) / G.leagueBaseCap);
+    const cashPayrolls = G.teams.map(team => team.roster.filter(p => p.squad === "ACTIVE")
+      .reduce((sum, p) => sum + p.contract.baseSalary, 0) / G.leagueBaseCap);
+    const names = [...G.teams.flatMap(team => team.roster), ...G.freeAgents, ...G.draftClass].map(p => p.name);
+    const reserved = [...Object.values(HISTORICAL_RECORDS_SEED).flat(), ...INAUGURAL_HOF_SEED].map(p => p.name);
+    const count = G.freeAgents.length;
+    ensureInitialFreeAgents(G);
+    const saved = G.freeAgents; G.freeAgents = []; ensureInitialFreeAgents(G);
+    const repeated = G.freeAgents.length; G.freeAgents = saved;
+    const old = JSON.parse(JSON.stringify(G)); old.freeAgents = []; delete old.initialFreeAgentsInitialized;
+    ensureInitialFreeAgents(old);
+    const hydrated = old.freeAgents.length;
+    ensureInitialFreeAgents(old);
+    return JSON.stringify({payrolls, cashPayrolls, count, repeated, hydrated, hydratedAgain:old.freeAgents.length, positions:[...new Set(saved.map(p => p.pos))],
+      ratings:saved.map(p => p.ovr), unique:new Set(names).size === names.length,
+      conflicts:names.filter(name => reserved.includes(name))});
+  })()`, context));
+  assert.ok(result.payrolls.every(value => value >= 0.8 && value <= 0.9));
+  assert.ok(result.cashPayrolls.every(value => value >= 0.8 && value <= 0.9));
+  assert.equal(result.count, 100);
+  assert.equal(result.repeated, 0);
+  assert.equal(result.hydrated, 100);
+  assert.equal(result.hydratedAgain, 100);
+  assert.equal(result.positions.length, 12);
+  assert.ok(result.ratings.every(value => value >= 60 && value <= 81));
+  assert.equal(result.unique, true);
+  assert.deepEqual(result.conflicts, []);
+});
+
+test("draft ratings follow projected rounds except masked late sleepers", async () => {
+  const context = await createGame();
+  const result = JSON.parse(vm.runInContext(`JSON.stringify(G.draftClass.map(p =>
+    ({round:p.projectedRound, pick:p.projectedPick, ovr:p.ovr, max:p.maximumInitialOvr,
+      sleeper:Boolean(p.isMaskedSleeper), potential:p.pot})))`, context));
+  for (const player of result) {
+    if (!player.round || player.sleeper) continue;
+    const bounds = player.round === 1 ? [73, player.pick <= 5 ? 84 : 82] :
+      player.round === 2 ? [68, 76] : player.round === 3 ? [64, 72] : [56, 68];
+    assert.ok(player.ovr >= bounds[0] && player.ovr <= bounds[1], JSON.stringify(player));
+    assert.ok(player.potential >= player.ovr);
+  }
+  assert.ok(result.some(player => player.sleeper && player.ovr > 68));
+});
+
+test("contract structures preserve compensation and record the effective bonus once", async () => {
+  const context = await createGame();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    const team = G.teams[G.userTeamId], player = G.freeAgents[0];
+    team.roster = []; team.cash = 1000;
+    player.ovr = 65; player.age = 26;
+    G.leagueBaseCap = 255;
+    G.phase = "OFFSEASON"; G.offseasonStage = "FREE_AGENCY";
+    const offer = {years:4, baseSalary:20, signingBonus:4, playingTimeBonus:0,
+      milestoneBonus:0, bonusStructure:"front_loaded"};
+    const before = JSON.stringify(offer);
+    const front = getEffectiveContractOffer(offer);
+    const back = getEffectiveContractOffer({...offer, bonusStructure:"back_loaded"});
+    const invalid = getEffectiveContractOffer({...offer, years:1, bonusStructure:"back_loaded"});
+    const preview = getNegotiationCapPreview(team, offer, player);
+    evaluateFreeAgentOffer(player, team, offer); evaluateFreeAgentOffer(player, team, offer);
+    const beforePayments = (team.playerCashPayments || []).length;
+    const signed = signFreeAgent(player.id, offer);
+    return JSON.stringify({front, back, invalid, preview, before, after:JSON.stringify(offer),
+      beforePayments, signed, contract:player.contract, cash:team.cash,
+      payments:team.playerCashPayments});
+  })()`, context));
+  assert.equal(result.before, result.after);
+  assert.equal(result.invalid, null);
+  assert.equal(result.beforePayments, 0);
+  assert.equal(result.signed.accepted, true);
+  for (const offer of [result.front, result.back]) {
+    assert.ok(Math.abs(offer.baseSalarySchedule.reduce((a, b) => a + b, 0) + offer.signingBonus - 84) < 1e-8);
+  }
+  assert.equal(result.front.signingBonus, 49.8);
+  assert.equal(result.back.signingBonus, 16.8);
+  assert.equal(result.back.baseSalarySchedule[0], 0.9);
+  assert.ok(result.back.baseSalarySchedule[1] < result.back.baseSalarySchedule[2] &&
+    result.back.baseSalarySchedule[2] < result.back.baseSalarySchedule[3]);
+  assert.equal(result.contract.bonusStructure, "front_loaded");
+  assert.equal(result.payments.length, 1);
+  assert.equal(result.payments[0].amountDollars, 49800000);
+  assert.equal(result.cash, 950.2);
+  assert.equal(result.preview.capHit, result.contract.baseSalary + result.contract.proratedBonus);
+});
+
+test("back-loaded extensions project scheduled salary and reject stripping vested guarantees", async () => {
+  const context = await createGame();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    const team=G.teams[G.userTeamId], player=team.roster[0];
+    G.phase="CONTRACT_DECISIONS";
+    player.contract={yearsLeft:3,originalYears:3,baseSalary:10,proratedBonus:0,
+      guaranteedBaseYears:2,baseSalarySchedule:[10,10,10]};
+    G.pendingContractDecisions=[player.id];
+    const offer={years:4,baseSalary:20,signingBonus:4,playingTimeBonus:0,milestoneBonus:0,
+      bonusStructure:"back_loaded"};
+    const rejected=evaluateFreeAgentOffer(player,team,offer);
+    player.contract={yearsLeft:3,originalYears:3,baseSalary:1,proratedBonus:0,
+      baseSalarySchedule:[1,3,7]};
+    const projected=getProjectedPlayerCommitment(player);
+    return JSON.stringify({rejected,projected});
+  })()`, context));
+  assert.match(result.rejected.reason, /vested future base salary/);
+  assert.equal(result.projected, 3);
+});
+
+test("back-loaded salaries and cash payments survive saving and season rollover", async () => {
+  const context = await createGame();
+  const run = script => vm.runInContext(script, context);
+  run(`G.phase="OFFSEASON"; G.offseasonStage="FREE_AGENCY"; G.leagueBaseCap=255;
+    globalThis.team=G.teams[G.userTeamId]; team.roster=[]; team.cash=1000;
+    globalThis.player=G.freeAgents[0]; player.ovr=65; player.age=26;
+    globalThis.offer={years:4,baseSalary:20,signingBonus:4,playingTimeBonus:0,
+      milestoneBonus:0,bonusStructure:"back_loaded"};
+    globalThis.signed=signFreeAgent(player.id,offer); globalThis.playerId=player.id;`);
+  assert.equal(run("signed.accepted"), true);
+  await run("saveWriteQueue");
+  await run("loadSaveSlot(1)");
+  run(`team=G.teams[G.userTeamId]; player=team.roster.find(p=>p.id===playerId);
+    globalThis.schedule=player.contract.baseSalarySchedule.slice();
+    recordRegularWeekCash(team,2027,1);`);
+  assert.equal(run("player.contract.bonusStructure"), "back_loaded");
+  assert.equal(run("player.contract.baseSalary"), 0.9);
+  assert.equal(run("team.playerCashPayments.find(p=>p.playerId===playerId && p.category==='signingBonus').amountDollars"), 16800000);
+  assert.equal(run("team.playerCashPayments.find(p=>p.playerId===playerId && p.category==='baseSalary').amountDollars"), 50000);
+  run(`G.year=2027; processSeasonRolloverAndCap();
+    player=G.teams[G.userTeamId].roster.find(p=>p.id===playerId);`);
+  assert.equal(run("player.contract.baseSalary"), run("schedule[1]"));
+  assert.equal(run("player.contract.baseSalarySchedule[0]"), run("schedule[1]"));
+});
+
+test("camp signing permits 90 roster players and rejects the 91st", async () => {
+  const context = await createGame();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    G.phase = "OFFSEASON"; G.offseasonStage = "DRAFT";
+    const team = G.teams[G.userTeamId], player = G.freeAgents[0];
+    while (getRosterSlotCount(team) < 89) {
+      const copy = JSON.parse(JSON.stringify(team.roster[0]));
+      copy.id = "camp_" + getRosterSlotCount(team); copy.squad = "ROOKIE";
+      team.roster.push(copy);
+    }
+    const offer = {years:1,baseSalary:10,signingBonus:0,playingTimeBonus:0,milestoneBonus:0};
+    const at89 = evaluateFreeAgentOffer(player, team, offer).reason;
+    const copy = JSON.parse(JSON.stringify(team.roster[0])); copy.id = "camp_last"; copy.squad = "ROOKIE"; team.roster.push(copy);
+    return JSON.stringify({at89, at90:evaluateFreeAgentOffer(player, team, offer).reason});
+  })()`, context));
+  assert.doesNotMatch(result.at89, /roster is full/i);
+  assert.match(result.at90, /roster is full/i);
+});
+
+test("waivers use prior standings before practice squad and auto-cutdown enforces limits", async () => {
+  const context = await createGame();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    G.phase = "OFFSEASON"; G.offseasonStage = "FINAL_ROSTER";
+    const user = G.teams[G.userTeamId], worst = G.teams[0], next = G.teams[1];
+    G.teams.forEach(team => { team.wins=10; team.losses=7; });
+    worst.wins=1; worst.losses=16; next.wins=2; next.losses=15;
+    worst.roster=[]; next.roster=[];
+    const player=user.roster.find(p => p.squad === "ACTIVE");
+    player.ovr=80; player.pot=85; player.accruedSeasons=0;
+    const claim=releasePlayerToWaivers(G,user,player,{practiceSquad:true});
+    user.roster.splice(user.roster.findIndex(p => p.squad === "PS"), 1);
+    const cleared=user.roster.find(p => p.squad === "ACTIVE");
+    cleared.ovr=60; cleared.pot=60; cleared.accruedSeasons=0;
+    const clearedResult=releasePlayerToWaivers(G,user,cleared,{practiceSquad:true});
+    const added=[];
+    while (user.roster.filter(p => p.squad === "ACTIVE").length < 60) {
+      const p=genPlayer("WR",true,"depth"); p.ovr=60; p.pot=60;
+      user.roster.push(p); added.push(p.id);
+    }
+    const summary=autoCutTo53(G,user.id);
+    return JSON.stringify({claim, clearedResult, clearedOnPs:user.roster.includes(cleared) && cleared.squad==="PS",
+      claimedByWorst:worst.roster.includes(player),
+      userHasPlayer:user.roster.includes(player), active:user.roster.filter(p=>p.squad==="ACTIVE").length,
+      practice:user.roster.filter(p=>p.squad==="PS").length, cuts:summary.cuts.length});
+  })()`, context));
+  assert.equal(result.claim.claimed, true);
+  assert.equal(result.claim.teamId, 0);
+  assert.equal(result.claimedByWorst, true);
+  assert.equal(result.userHasPlayer, false);
+  assert.equal(result.clearedResult.claimed, false);
+  assert.equal(result.clearedOnPs, true);
+  assert.ok(result.active <= 53);
+  assert.ok(result.practice <= 16);
+  assert.ok(result.cuts >= 7);
+});
+
+test("Week 9 user advance requires the trade deadline confirmation once", async () => {
+  const context = await createGame();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    const original = simWeek;
+    let calls = 0;
+    try {
+      simWeek = () => { calls++; G.week++; };
+      G.phase = "REGULAR"; G.week = 9;
+      const hub = viewHub();
+      const requested = requestAdvanceWeek();
+      const modal = document.getElementById("modalContent").innerHTML;
+      const before = calls;
+      const confirmed = confirmDeadlineAdvance();
+      const repeated = confirmDeadlineAdvance();
+      return JSON.stringify({hub,modal,requested,before,confirmed,repeated,calls,week:G.week});
+    } finally { simWeek = original; }
+  })()`, context));
+  assert.match(result.hub, /Week 9 Trade Deadline/);
+  assert.match(result.modal, /Week 9 Trade Deadline: All trades lock once you advance past this week\. Open Trade Hub or Advance Week anyway\?/);
+  assert.match(result.modal, /Open Trade Hub/);
+  assert.match(result.modal, /Confirm &amp; Advance/);
+  assert.equal(result.requested, false);
+  assert.equal(result.before, 0);
+  assert.equal(result.confirmed, true);
+  assert.equal(result.repeated, false);
+  assert.equal(result.calls, 1);
+  assert.equal(result.week, 10);
+});
+
 test("matchup sack rates respond to protection and mobile quarterbacks", async () => {
   const context = await createGame();
   const result = JSON.parse(vm.runInContext(`(() => {
@@ -36,11 +256,21 @@ test("matchup sack rates respond to protection and mobile quarterbacks", async (
 test("summer camp development and late veteran prices respect eligibility", async () => {
   const context = await createGame();
   const result = JSON.parse(vm.runInContext(`(() => {
+    const originalRandom = Math.random;
+    let seed = 3921;
+    const random = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+    try {
     const team = G.teams[0], rookie = team.roster[0], veteran = team.roster[1];
-    rookie.accruedSeasons = 0; rookie.awareness = 70; rookie.playRecognition = 70;
+    rookie.age = 22; rookie.accruedSeasons = 0; rookie.awareness = 70; rookie.playRecognition = 70;
     veteran.age = 30; veteran.accruedSeasons = 7; veteran.ovr = 76;
     team.campIntensity = "high";
-    Math.random = () => 0.5;
+    const protection = 1 - 0.2 * getMedicalScale(getMedicalRating(team)) -
+      0.15 * getMedicalScale(team.medicalFacilities.conditioning);
+    const rookieWear = Math.round((15 + random() * 20) * protection);
+    random();
+    const veteranWear = Math.round((15 + random() * 20) * protection + 5);
+    seed = 3921;
+    Math.random = random;
     applyTrainingCampWear(team, G.year + 1);
     const first = [rookie.awareness, rookie.playRecognition, rookie.campWear, veteran.campWear];
     applyTrainingCampWear(team, G.year + 1);
@@ -53,12 +283,14 @@ test("summer camp development and late veteran prices respect eligibility", asyn
     const discountedTerms = getPlayerAskingTerms(veteran);
     veteran.ovr = 80; const outOfRange = getPlayerMarketAav(veteran);
     G.offseasonStage = "FREE_AGENCY"; const regularOutOfRange = getPlayerMarketAav(veteran);
-    return JSON.stringify({first, second:rookie.awareness, normal, discounted, normalTerms, discountedTerms, outOfRange, regularOutOfRange});
+    return JSON.stringify({first, rookieWear, veteranWear, second:rookie.awareness, normal, discounted, normalTerms, discountedTerms, outOfRange, regularOutOfRange});
+    } finally { Math.random = originalRandom; }
   })()`, context));
   assert.ok(result.first[0] >= 71 && result.first[0] <= 72);
   assert.equal(result.first[0], result.first[1]);
   assert.equal(result.second, result.first[0]);
-  assert.equal(result.first[3] - result.first[2], 5);
+  assert.equal(result.first[2], result.rookieWear);
+  assert.equal(result.first[3], result.veteranWear);
   assert.ok(result.discounted / result.normal >= 0.8 && result.discounted / result.normal <= 0.85);
   for (const key of ["baseSalary", "signingBonus", "playingTimeBonus", "milestoneBonus"]) {
     if (result.normalTerms[key]) assert.ok(Math.abs(result.discountedTerms[key] / result.normalTerms[key] - 0.82) < 0.00001);
@@ -2653,9 +2885,6 @@ test("draft tiers, regions and hidden archetypes have bounded class populations"
     const baggage = players.filter(p => p.hiddenTraits.includes("OffFieldBaggage"));
     const warriors = players.filter(p => p.hiddenTraits.includes("WorkoutWarrior"));
     return {
-      first: players.filter(p => !p.isMaskedSleeper && p.ovr >= 75).length,
-      starters: players.filter(p => !p.isMaskedSleeper && p.ovr >= 69 && p.ovr < 75).length,
-      depth: players.filter(p => !p.isMaskedSleeper && p.ovr >= 63 && p.ovr < 69).length,
       regions: players.every(p => STAFF_REGIONS.includes(p.collegeRegion)),
       chips: chips.length,
       chipValid: chips.every(p => p.projectedRound >= 5 && p.projectedRound <= 7 && p.isMaskedSleeper &&
@@ -2667,9 +2896,6 @@ test("draft tiers, regions and hidden archetypes have bounded class populations"
         p.footballIQ <= 54 && p.pot <= p.ovr + 3)
     };
   })()`, context)));
-  assert.equal(result.first, 20);
-  assert.equal(result.starters, 45);
-  assert.ok(result.depth >= 89 && result.depth <= 98);
   assert.equal(result.regions, true);
   assert.equal(result.chips, 3);
   assert.equal(result.chipValid, true);
@@ -3677,8 +3903,9 @@ test("full regular season advances through the league playoff bracket", async ()
   assert.deepEqual(Array.from(league().playoffs.rounds, round => round.length), [6, 4, 2, 1]);
   assert.ok(league().playoffs.rounds.flat().every(game => game.played));
   assert.match(vm.runInContext("viewPlayoffs()", context), /League Championship/);
-  assert.equal(league().freeAgents.length, 0, "free agency should wait for expiring-contract decisions");
   const pendingIds = Array.from(league().pendingContractDecisions);
+  assert.ok(pendingIds.every(id => !league().freeAgents.some(player => player.id === id)),
+    "expiring players should remain on the roster during contract decisions");
   assert.ok(pendingIds.length > 0, "the user should be prompted about expiring players");
   assert.match(vm.runInContext("viewFreeAgents()", context), /Expiring Contracts/);
   assert.equal(vm.runInContext("currentTab = 'hub'; render(); currentTab", context), "hub",
@@ -3779,8 +4006,11 @@ test("full regular season advances through the league playoff bracket", async ()
   assert.equal(draftSummary.userHistory, draftSummary.expectedUserSelections + 1);
   assert.equal(league().draftPicks.length, draftSummary.expectedTotalSelections);
   assert.equal(vm.runInContext("advanceOffseasonStage()", context), true);
-  assert.equal(league().offseasonStage, "FINAL_ROSTER",
-    "the final roster period should follow draft weekend");
+  assert.equal(league().offseasonStage, "POST_DRAFT",
+    "the camp roster recap should follow draft weekend");
+  assert.match(vm.runInContext("viewHub()", context), /Post-Draft Recap &amp; Camp Roster/);
+  assert.equal(vm.runInContext("runSummerCamp()", context), true);
+  assert.equal(league().offseasonStage, "FINAL_ROSTER");
   assert.equal(league().draftClass.length, 0, "undrafted prospects should enter the free-agent pool");
   vm.runInContext(`
     (() => {
