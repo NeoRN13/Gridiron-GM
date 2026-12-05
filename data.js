@@ -14,16 +14,16 @@ const PATCH_NOTES = [
 const GM_HANDBOOK_SECTIONS = [
   { title: "Season & Roster", entries: [
     { title: "Schedule and playoffs", text: "Play 17 games over 18 weeks with one bye. Fourteen teams reach the playoffs; the top seed in each conference gets a first-round bye." },
-    { title: "Standings and trades", text: "z marks the top seed, y a division winner, x a playoff berth and e elimination. Player and draft-pick trades close after Week 9 and reopen in the offseason." },
+    { title: "Standings and trades", text: "z marks the top seed, y a division winner, x a playoff berth and e elimination. Player and draft-pick trades close after Week 9 and reopen in the offseason. Trade packages can include multiple players and picks from the next three draft classes. Shop a player for offers or use the league trade block." },
     { title: "Roster and youth", text: "Carry up to 90 players from the draft through camp, then cut to 53 active players and a 16-player practice squad. Players with fewer than four accrued seasons pass through waivers before joining the practice squad. Late-season youth rotation can be automatic, always on or off." },
     { title: "Injured reserve", text: "Eligible players need at least four weeks remaining on their injury. They must spend four calendar weeks on IR and recover before activation; each team gets eight returns per season." }
   ] },
   { title: "Cap & Contracts", entries: [
     { title: "Restructures and void years", text: "Convert eligible unpaid base salary and roster bonus into prorated bonus once per player per league year. Add up to four void years; an extension before expiration can carry forward the remaining bonus." },
     { title: "Clauses and guarantees", text: "A re-signing extension of at least three years can offer an auto-restructure clause to a Team Loyal player rated 90 or higher who is not a Mercenary. Rolling guarantees vest the current and next active year's base pay." },
-    { title: "Cap management", text: "Cuts and trades share two Post-June 1 designations per team each year. Unused cap space rolls over without a fixed limit. Teams must meet a 90% cash-spending floor over each complete three-year window; signing bonuses count in full in the year paid." },
+    { title: "Cap management", text: "Cuts and trades share two Post-June 1 designations per team each year. Unused cap space rolls over without a fixed limit. The rookie pool reserve estimates upcoming owned picks but is not a cap hold. Teams must meet a 90% cash-spending floor over each complete three-year window; signing bonuses count in full in the year paid." },
     { title: "Contract structures", text: "Choose balanced, front-loaded or back-loaded pay. Front-loaded offers convert 60% of eligible base pay above the minimum to a signing bonus; back-loaded offers require at least two years and raise base pay after the first year." },
-    { title: "Rights and compensation", text: "Use franchise or transition tags and ERFA or RFA tenders; protected players can receive offer sheets. Qualifying net free-agent losses can earn up to four compensatory picks per team in rounds 3-7." }
+    { title: "Rights and compensation", text: "Use franchise or transition tags and ERFA or RFA tenders; protected players can receive offer sheets. Qualifying net free-agent losses can earn up to four compensatory picks per team in rounds 3-7. Free agents can sign one-year deals during the season and playoffs; staff hiring is available year-round." }
   ] },
   { title: "Scouting, Draft & Progression", entries: [
     { title: "Scouting", text: "Each draft class has 300 prospects. Staff and scouting reports affect what you know; GM difficulty controls overall ratings and other fog-of-war." },
@@ -181,8 +181,20 @@ function getReservedPlayerNames(state) {
     ...INAUGURAL_HOF_SEED.map(entry => entry.name)
   ]);
   if (state) {
+    if (state.gmProfile && state.gmProfile.name) names.add(state.gmProfile.name);
+    (state.gmLineage || []).forEach(gm => { if (gm && gm.name) names.add(gm.name); });
     [...(state.teams || []).flatMap(team => team.roster || []), ...(state.freeAgents || []),
       ...(state.draftClass || [])].forEach(player => { if (player && player.name) names.add(player.name); });
+    (state.staffCandidates || []).forEach(member => { if (member && member.name) names.add(member.name); });
+    (state.teams || []).forEach(team => {
+      if (team.owner && team.owner.name) names.add(team.owner.name);
+      if (!team.staff) return;
+      Object.values(team.staff).forEach(value => {
+        (Array.isArray(value) ? value : [value]).forEach(member => {
+          if (member && member.name) names.add(member.name);
+        });
+      });
+    });
     const history = state.leagueHistory || {};
     (history.hallOfFame || []).forEach(player => { if (player.name) names.add(player.name); });
   }
@@ -1327,10 +1339,10 @@ function initNewLeague(userTeamIdx = 31, settings = null) {
       stadium: { name: t.city + " " + t.name + " Arena", capacity: Math.round(62000 + t.mkt * 6000), tier: 1 },
       staff,
       roster,
-      draftPicks: [1,2,3,4,5,6,7].map(round => ({
-        year: 2027, round, pick: idx + 1, originalTeamId: idx,
+      draftPicks: [2027,2028,2029].flatMap(year => [1,2,3,4,5,6,7].map(round => ({
+        year, round, pick: idx + 1, originalTeamId: idx,
         origTeamId: idx, currentTeamId: idx, teamId: idx
-      }))
+      })))
     };
   });
 
@@ -1357,9 +1369,11 @@ function initNewLeague(userTeamIdx = 31, settings = null) {
   G.teams.forEach(team => { ensureTeamGameplayState(team); applyTrainingCampWear(team, G.year); });
   const capFailure = ensureCpuCapCompliance();
   if (capFailure) throw new Error(`${capFailure.team.city} ${capFailure.team.name} cannot clear its ${fmtM(capFailure.deficit)} cap deficit.`);
+  seedOpeningCashObligations(G);
   G.staffCandidates = [];
   G.staffCandidateNextId = 1;
   G.teams.forEach(team => generateOwnerMandate(team, G.year));
+  generateStaffMarket();
   return saveGame();
 }
 
