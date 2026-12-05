@@ -1,4 +1,45 @@
 const SCHEMA_VERSION = 2;
+const APP_NAME = "Fourth and Ledger";
+const APP_VERSION = "v0.9.0-beta";
+const PATCH_NOTES = [
+  { version: "v0.9.0-beta", items: [
+    "Introducing the Fourth and Ledger name.",
+    "Choose GM difficulty and customize scouting fog-of-war.",
+    "Explore pre-seeded records and a charter Hall of Fame.",
+    "Matchups, schemes and situational sub-packages shape simulation.",
+    "Season awards and the almanac track your league's history.",
+    "Manage custom injuries, injured reserve, contracts and the salary cap."
+  ] }
+];
+const GM_HANDBOOK_SECTIONS = [
+  { title: "Season & Roster", entries: [
+    { title: "Schedule and playoffs", text: "Play 17 games over 18 weeks with one bye. Fourteen teams reach the playoffs; the top seed in each conference gets a first-round bye." },
+    { title: "Standings and trades", text: "z marks the top seed, y a division winner, x a playoff berth and e elimination. Player and draft-pick trades close after Week 9 and reopen in the offseason." },
+    { title: "Roster and youth", text: "Manage a 53-player active roster and 16-player practice squad. Late-season youth rotation can be automatic, always on or off." },
+    { title: "Injured reserve", text: "Eligible players need at least four weeks remaining on their injury. They must spend four calendar weeks on IR and recover before activation; each team gets eight returns per season." }
+  ] },
+  { title: "Cap & Contracts", entries: [
+    { title: "Restructures and void years", text: "Convert eligible unpaid base salary and roster bonus into prorated bonus once per player per league year. Add up to four void years; an extension before expiration can carry forward the remaining bonus." },
+    { title: "Clauses and guarantees", text: "A re-signing extension of at least three years can offer an auto-restructure clause to a Team Loyal player rated 90 or higher who is not a Mercenary. Rolling guarantees vest the current and next active year's base pay." },
+    { title: "Cap management", text: "Cuts and trades share two Post-June 1 designations per team each year. Unused cap space rolls over without a fixed limit. Teams must meet a 90% cash-spending floor over each complete three-year window." },
+    { title: "Rights and compensation", text: "Use franchise or transition tags and ERFA or RFA tenders; protected players can receive offer sheets. Qualifying net free-agent losses can earn up to four compensatory picks per team in rounds 3-7." }
+  ] },
+  { title: "Scouting, Draft & Progression", entries: [
+    { title: "Scouting", text: "Each draft class has 300 prospects. Staff and scouting reports affect what you know; GM difficulty controls overall ratings and other fog-of-war." },
+    { title: "Late-round sleepers", text: "Rounds 5-7 can contain Chip on Shoulder sleepers. Reveal timing depends on settings: at the draft, after camp, or in Week 4." },
+    { title: "Player development", text: "Position-specific age curves shape progression and decline. Elite Longevity Shields can slow decline, Mentor veterans help young teammates, and motivation archetypes can remain hidden." }
+  ] },
+  { title: "Depth Chart, Camp & Injuries", entries: [
+    { title: "Specialist slots", text: "Set slot receiver, third-down and goal-line backs, nickel corner, dime defensive back, rush edge, kick returner and punt returner." },
+    { title: "Camp and short rest", text: "Training camp intensity affects camp wear, which fades during the first four weeks. Short-rest games reduce readiness and increase rotation and minor-tweak risk." },
+    { title: "Injuries and recovery", text: "In a must-win situation or the playoffs, eligible minor injuries can be played through with temporary attribute penalties of 2-4 points. Durability and physio staff affect injury risk and recovery." }
+  ] },
+  { title: "Difficulty, Awards & HOF", entries: [
+    { title: "Difficulty", text: "Front Office, Executive and Blind GM offer presets; customize visibility, sleeper reveal timing, injury frequency, trade difficulty and owner firing." },
+    { title: "Awards and almanac", text: "Season awards, All-League teams and conference All-Star selections are recorded in the almanac alongside championships and records." },
+    { title: "History and Hall of Fame", text: "The Pre-Era Record Book and charter Hall of Fame give the league a fictional history. Retired players become eligible for the Hall of Fame ballot after five years." }
+  ] }
+];
 const GM_DIFFICULTY_PRESETS = {
   front_office: { label:"Front Office", showExactOvr:"all", sleeperRevealPhase:"draft",
     revealDurability:true, revealMotivation:true, injuryFrequency:"low", tradeDifficulty:"lenient", ownerFiring:false },
@@ -1282,29 +1323,6 @@ function discardSaveSlotIfObsolete(slotId) {
   }));
 }
 
-function importV2SaveIntoEmptySlot(game) {
-  return openSaveDatabase().then(database => new Promise((resolve, reject) => {
-    const transaction = database.transaction(SAVE_OBJECT_STORE, "readwrite");
-    const store = transaction.objectStore(SAVE_OBJECT_STORE);
-    const request = store.get(1);
-    let imported = false;
-    let existingGame = null;
-    request.onsuccess = () => {
-      const existing = request.result;
-      if (existing && isV2SavePayload(existing.game)) {
-        existingGame = existing.game;
-      } else {
-        imported = true;
-        store.put({ id: 1, game });
-      }
-    };
-    request.onerror = () => reject(request.error || new Error("Unable to inspect franchise slot 1 before importing the v2 save."));
-    transaction.oncomplete = () => resolve({ imported, game: imported ? game : existingGame });
-    transaction.onerror = () => reject(transaction.error || new Error("Unable to import the v2 franchise save."));
-    transaction.onabort = () => reject(transaction.error || new Error("Importing the v2 franchise save was aborted."));
-  }));
-}
-
 function getSaveSlots() {
   return openSaveDatabase().then(database => readSaveRecords(database).then(records => {
     const obsoleteRecords = records.filter(record =>
@@ -1312,30 +1330,10 @@ function getSaveSlots() {
       !isV2SavePayload(record.game));
     return Promise.all(obsoleteRecords.map(record => discardSaveSlotIfObsolete(record.id)))
       .then(() => readSaveRecords(database))
-      .then(currentRecords => {
-        const slots = Array.from({ length: MAX_SAVE_SLOTS }, (_, index) => {
-          const savedSlot = currentRecords.find(record => record.id === index + 1);
-          return { id: index + 1, game: savedSlot ? savedSlot.game : null };
-        });
-        const legacySave = localStorage.getItem("gridiron_gm_save_v1");
-        if (legacySave === null) return slots;
-        let legacyGame;
-        try {
-          legacyGame = JSON.parse(legacySave);
-        } catch (error) {
-          localStorage.removeItem("gridiron_gm_save_v1");
-          return slots;
-        }
-        if (!isV2SavePayload(legacyGame) || slots[0].game) {
-          localStorage.removeItem("gridiron_gm_save_v1");
-          return slots;
-        }
-        return importV2SaveIntoEmptySlot(legacyGame).then(result => {
-          localStorage.removeItem("gridiron_gm_save_v1");
-          slots[0].game = result.game;
-          return slots;
-        });
-      });
+      .then(currentRecords => Array.from({ length: MAX_SAVE_SLOTS }, (_, index) => {
+        const savedSlot = currentRecords.find(record => record.id === index + 1);
+        return { id: index + 1, game: savedSlot ? savedSlot.game : null };
+      }));
   }));
 }
 

@@ -137,6 +137,7 @@ function renderHeader() {
   const seasonYear = G.phase === "CONTRACT_DECISIONS" || G.phase === "OFFSEASON" ? G.year + 1 : G.year;
   document.getElementById("hdrTeamName").textContent = `${t.city} ${t.name} (${t.wins}-${t.losses})`;
   document.getElementById("hdrMeta").textContent = `${seasonYear} • ${seasonStatus} • Cash ${fmtM(t.cash)}`;
+  document.getElementById("headerVersion").textContent = APP_VERSION;
   const capEl = document.getElementById("hdrCapSpace");
   capEl.textContent = fmtM(capSpace);
   capEl.className = "cap-val " + (capSpace < 0 ? "cap-neg" : "");
@@ -216,8 +217,12 @@ function viewTitleScreen(slots) {
       <section class="title-hero">
         <div class="title-mark">🏈</div>
         <div class="title-kicker">Front Office • Franchise Mode</div>
-        <h1>GRIDIRON GM</h1>
+        <h1>${escapeGmText(APP_NAME)}</h1>
         <p>Build your franchise. Draft your future. Chase the championship.</p>
+        <div class="title-release-actions">
+          <button class="version-pill" onclick="openPatchNotes()" aria-label="Open patch notes">${escapeGmText(APP_VERSION)}</button>
+          <button class="secondary sm" onclick="openHandbook()">New GM Guide / Rules</button>
+        </div>
       </section>
       <section class="card">
         <div class="card-header"><span>Start a New Franchise</span><span class="badge">${emptySlots.length}/${MAX_SAVE_SLOTS} slots free</span></div>
@@ -394,6 +399,58 @@ function escapeGmText(value) {
   return String(value).replace(/[&<>"']/g, char => ({
     "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"
   })[char]);
+}
+
+let handbookSectionIndex = 0;
+let releaseModalReturnFocus = null;
+
+function openPatchNotes() {
+  releaseModalReturnFocus = document.activeElement;
+  openModal(`<h3>Patch Notes</h3>${PATCH_NOTES.map(note =>
+    `<section><h4>${escapeGmText(note.version)}</h4><ul>${note.items.map(item =>
+      `<li>${escapeGmText(item)}</li>`).join("")}</ul></section>`).join("")}
+    <button class="secondary" id="patchNotesClose" onclick="closeModal()">Close</button>`);
+  document.getElementById("patchNotesClose").focus();
+}
+
+function handbookEntriesHtml(section, query) {
+  const keyword = query.trim().toLowerCase();
+  const entries = section.entries.filter(entry =>
+    `${entry.title} ${entry.text}`.toLowerCase().includes(keyword));
+  return entries.length ? entries.map(entry =>
+    `<section><h4>${escapeGmText(entry.title)}</h4><p>${escapeGmText(entry.text)}</p></section>`).join("")
+    : "<p>No matching entries in this section.</p>";
+}
+
+function openHandbook() {
+  handbookSectionIndex = 0;
+  releaseModalReturnFocus = document.activeElement;
+  openModal(`<h3>GM Handbook / FAQ</h3>
+    <div class="handbook-tabs" role="group" aria-label="Handbook sections">
+      ${GM_HANDBOOK_SECTIONS.map((section, index) =>
+        `<button class="sm ${index ? "secondary" : ""}" id="handbookSection${index}" type="button" aria-pressed="${index === 0}" onclick="selectHandbookSection(${index})">${escapeGmText(section.title)}</button>`).join("")}
+    </div>
+    <label for="handbookFilter">Filter this section by keyword</label>
+    <input id="handbookFilter" type="search" oninput="renderHandbookEntries()">
+    <div id="handbookEntries" aria-live="polite"></div>
+    <button class="secondary" onclick="closeModal()">Close</button>`);
+  renderHandbookEntries();
+  document.getElementById("handbookSection0").focus();
+}
+
+function selectHandbookSection(index) {
+  handbookSectionIndex = index;
+  document.querySelectorAll(".handbook-tabs button").forEach((button, buttonIndex) => {
+    button.setAttribute("aria-pressed", String(buttonIndex === index));
+    button.classList.toggle("secondary", buttonIndex !== index);
+  });
+  renderHandbookEntries();
+}
+
+function renderHandbookEntries() {
+  const filter = document.getElementById("handbookFilter").value;
+  document.getElementById("handbookEntries").innerHTML =
+    handbookEntriesHtml(GM_HANDBOOK_SECTIONS[handbookSectionIndex], filter);
 }
 
 function viewAlmanac() {
@@ -1918,6 +1975,10 @@ function closeModal(e) {
   if (!e || e.target.id === "modalBackdrop") {
     pendingConfirmationAction = null;
     document.getElementById("modalBackdrop").classList.remove("open");
+    if (releaseModalReturnFocus) {
+      releaseModalReturnFocus.focus();
+      releaseModalReturnFocus = null;
+    }
   }
 }
 

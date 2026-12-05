@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<title>Gridiron GM: Front Office</title>
-<link rel="stylesheet" href="style.css?v=4" />
+<title>Fourth and Ledger</title>
+<link rel="stylesheet" href="style.css?v=5" />
 </head>
 <body>
 
@@ -13,9 +13,12 @@
     <div class="team-title" id="hdrTeamName">Loading...</div>
     <div class="sub-meta" id="hdrMeta">Year 2026 • Week 1</div>
   </div>
-  <div class="cap-pill" onclick="switchTab('finances')">
-    <div class="sub-meta">Cap Space</div>
-    <div class="cap-val" id="hdrCapSpace">$0.0M</div>
+  <div class="release-actions">
+    <button class="version-pill" id="headerVersion" onclick="openPatchNotes()" aria-label="Open patch notes"></button>
+    <div class="cap-pill" onclick="switchTab('finances')">
+      <div class="sub-meta">Cap Space</div>
+      <div class="cap-val" id="hdrCapSpace">$0.0M</div>
+    </div>
   </div>
 </header>
 
@@ -34,6 +37,7 @@
   <button class="tab-btn" data-tab="league" onclick="switchTab('league')"><span>🏆</span>League</button>
   <button class="tab-btn" data-tab="almanac" onclick="switchTab('almanac')">Almanac</button>
   <button class="tab-btn" data-tab="gm" onclick="switchTab('gm')"><span>👤</span>GM Office</button>
+  <button class="tab-btn" onclick="openHandbook()">GM Handbook / FAQ</button>
 </nav>
 
 
@@ -88,8 +92,8 @@ window.addEventListener("unhandledrejection", function(event) {
 </script>
 
 
-<script src="data.js?v=15"></script>
+<script src="data.js?v=16"></script>
 <script src="sim.js?v=13"></script>
-<script src="ui.js?v=16"></script>
+<script src="ui.js?v=17"></script>
 </body>
 </html>
