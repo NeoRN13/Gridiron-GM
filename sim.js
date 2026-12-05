@@ -436,6 +436,31 @@ function progressionClamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
 }
 
+function developDetailedRatings(player, amount, onField = false) {
+  ensurePlayerBaselineRatings(player);
+  (DETAIL_POSITION_RATINGS[player.pos] || []).forEach(key => {
+    player.detailRatings[key] = progressionClamp(player.detailRatings[key] + amount, 40, 99);
+  });
+  if (onField && Number.isFinite(player.technique)) {
+    player.technique = progressionClamp(player.technique + amount, 40, 99);
+  }
+}
+
+function applySnapDevelopment(state, week) {
+  if (![6, 12].includes(week)) return;
+  state.teams.forEach(team => team.roster.forEach(player => {
+    const marker = `${state.year}:${week}`;
+    if (!Array.isArray(player.detailDevelopmentCheckpoints)) player.detailDevelopmentCheckpoints = [];
+    if (player.detailDevelopmentCheckpoints.includes(marker)) return;
+    player.detailDevelopmentCheckpoints.push(marker);
+    const snaps = ensureStats(player).snaps;
+    const games = Math.max(1, team.wins + team.losses);
+    if (player.squad === "ACTIVE" && player.age <= 28 && snaps / (games * 65) >= 0.6) {
+      developDetailedRatings(player, 1, true);
+    }
+  }));
+}
+
 function getPlayerPotential(player) {
   return progressionClamp(Number.isFinite(player.truePotential) ? player.truePotential :
     Number.isFinite(player.pot) ? player.pot : 99, 40, 99);
@@ -524,6 +549,7 @@ function isTopTenExtension(player, contract) {
 
 function runPlayerProgression(player, team, year, topPerformers, random = Math.random, mentorAvailable = null) {
   ensureProgressionAttributes(player);
+  ensurePlayerBaselineRatings(player);
   const before = player.ovr;
   const beforeEffective = getEffectiveOvr(player);
   const beforeAttributes = Object.fromEntries(PROGRESSION_ATTRIBUTES.map(key => [key, player[key]]));
@@ -615,6 +641,13 @@ function runPlayerProgression(player, team, year, topPerformers, random = Math.r
   delete player.pendingTopExtension;
   delete player.pendingHighGuarantee;
   PROGRESSION_ATTRIBUTES.forEach(key => { player[key] = progressionClamp(player[key], 40, 99); });
+  Object.entries(DETAIL_PHYSICAL_RATINGS).forEach(([key, attribute]) => {
+    if (Object.prototype.hasOwnProperty.call(beforeAttributes, attribute)) {
+      player.detailRatings[key] = progressionClamp(player.detailRatings[key] +
+        player[attribute] - beforeAttributes[attribute], 40, 99);
+    }
+  });
+  developDetailedRatings(player, Math.round(player.technique - beforeAttributes.technique));
   player.ovr = calculateProgressionOvr(player);
   player.previousSeasonOvrDrop = Math.max(0, beforeEffective - getEffectiveOvr(player));
 
@@ -1388,6 +1421,9 @@ function simSingleGame(game, isUserGame) {
       const stats = ensureStats(player);
       stats.games += 1;
       stats.snaps += Math.round(65 * player.snapShare);
+      if (!Array.isArray(player.seasonStatTeams)) player.seasonStatTeams = [];
+      const seasonTeam = `${tm.city} ${tm.name}`;
+      if (!player.seasonStatTeams.includes(seasonTeam)) player.seasonStatTeams.push(seasonTeam);
       const slots = { QB:1, RB:1, WR:3, TE:1, OL:5, DL:4, EDGE:2, LB:3, CB:2, S:2, K:1, P:1, LS:1 };
       if (getTeamPlayerDepthRank(tm, player, true).rank < (slots[player.pos] || 1)) stats.starts++;
       if (G.phase === "REGULAR") {
@@ -1911,6 +1947,7 @@ function simWeek() {
       if (isUser) G.lastWeekLogs = g.logs;
     });
     G.teams.forEach(advanceMedicalWeek);
+    applySnapDevelopment(G, completedWeek);
     updateAlmanacRecords();
     if (completedWeek >= 7 && completedWeek <= 9) simulateCpuDeadlineTrades(completedWeek);
     if (completedWeek >= 12) evaluatePlayoffClinchStatus();
@@ -2061,6 +2098,73 @@ function getProjectedTeamCapSpace(team) {
 function getFutureBonusSchedule(contract) {
   if (Array.isArray(contract.bonusProrationSchedule)) return contract.bonusProrationSchedule.slice(1);
   return Array.from({ length: Math.max(0, contract.yearsLeft - 1) }, () => contract.proratedBonus);
+}
+
+function getPlayerContractLedger(player, state) {
+  const contract = player && player.contract;
+  if (!contract || !state) return [];
+  const years = Math.max(0, Math.floor(contract.yearsLeft || 0));
+  const voidYears = Math.max(0, Math.floor(contract.voidYears || 0));
+  const count = Math.max(years + voidYears,
+    Array.isArray(contract.bonusProrationSchedule) ? contract.bonusProrationSchedule.length : 0);
+  const year = state.phase === "OFFSEASON" ? state.year + 1 : state.year;
+  const bonus = Array.from({ length:count }, (_, index) =>
+    Array.isArray(contract.bonusProrationSchedule) ? contract.bonusProrationSchedule[index] || 0 :
+      index < years ? contract.proratedBonus || 0 : 0);
+  const futureBase = Number.isFinite(contract.baseSalaryAfterRestructure) ? contract.baseSalaryAfterRestructure :
+    Number.isFinite(contract.baseSalaryAfterTrade) ? contract.baseSalaryAfterTrade : contract.baseSalary || 0;
+  const salary = index => index >= years ? 0 : index === 0 ? contract.baseSalary || 0 :
+    Array.isArray(contract.baseSalarySchedule) ? contract.baseSalarySchedule[index] || 0 : futureBase;
+  const team = (state.teams || []).find(candidate => (candidate.roster || []).includes(player));
+  const paidBase = (team && team.playerCashPayments || []).filter(payment =>
+    payment.year === year && payment.playerId === player.id && payment.category === "baseSalary")
+    .reduce((sum, payment) => sum + payment.amountDollars, 0) / 1000000;
+  return bonus.map((proratedBonus, index) => {
+    const isVoidYear = index >= years;
+    const baseSalary = salary(index);
+    const roster = index === 0 ? contract.rosterBonus || 0 :
+      Number.isFinite(contract.rosterBonusAfterRestructure) ? contract.rosterBonusAfterRestructure :
+        Number.isFinite(contract.rosterBonusAfterTrade) ? contract.rosterBonusAfterTrade : contract.rosterBonus || 0;
+    const workout = index === 0 ? contract.workoutBonus || 0 :
+      Number.isFinite(contract.workoutBonusAfterTrade) ? contract.workoutBonusAfterTrade : contract.workoutBonus || 0;
+    const remaining = bonus.slice(index).reduce((sum, value) => sum + value, 0);
+    const scheduledHit = baseSalary + proratedBonus + (isVoidYear ? 0 : roster + workout);
+    const totalCapHit = isVoidYear ? index === years ? remaining : 0 : scheduledHit;
+    const guaranteedSchedule = Array.from({ length:Math.max(years, (contract.guaranteedBaseSchedule || []).length) },
+      (_, i) => {
+        if (i < index) return 0;
+        const vested = contract.rollingGuarantee && index > 0
+          ? i - index < Math.min(2, years - index) : i < (contract.guaranteedBaseYears || 0);
+        const projectedSalary = index === 0 && i > 0 && !Array.isArray(contract.baseSalarySchedule)
+          ? Number.isFinite(contract.baseSalaryAfterRestructure) ? contract.baseSalaryAfterRestructure : contract.baseSalary || 0
+          : salary(i);
+        return Math.max(vested ? projectedSalary : 0, (contract.guaranteedBaseSchedule || [])[i] || 0);
+      }).reduce((sum, value) => sum + value, 0);
+    let remainingGuarantee = contract.guaranteedAmount || 0;
+    if (contract.guaranteePercentage) {
+      for (let future = 1; future <= index; future++) {
+        remainingGuarantee = roundMoney(Math.max(0, remainingGuarantee -
+          (salary(future) + bonus[future]) * contract.guaranteePercentage));
+      }
+    }
+    const guaranteedAmount = Math.max(0, remainingGuarantee - remaining);
+    const guaranteedBase = Math.max(guaranteedSchedule, guaranteedAmount);
+    const paidBonuses = index === 0
+      ? (contract.rosterBonusPaidYear === year ? roster : 0) +
+        (contract.workoutBonusPaidYear === year ? workout : 0) : 0;
+    const paidExtra = index === 0 ? Math.max(0, paidBase - Math.min(baseSalary, guaranteedBase)) : 0;
+    const preJuneDead = roundMoney(remaining + guaranteedBase + paidBonuses + paidExtra);
+    const postJuneDead = roundMoney(proratedBonus + guaranteedBase + paidBonuses + paidExtra);
+    return {
+      year:year + index, baseSalary:roundMoney(baseSalary), proratedBonus:roundMoney(proratedBonus),
+      totalCapHit:roundMoney(totalCapHit), isVoidYear,
+      preJuneDead:isVoidYear ? null : preJuneDead,
+      preJuneSavings:isVoidYear ? null : roundMoney(totalCapHit - preJuneDead),
+      postJuneDead:isVoidYear ? null : postJuneDead,
+      postJuneNext:isVoidYear ? null : roundMoney(Math.max(0, remaining - proratedBonus)),
+      postJuneSavings:isVoidYear ? null : roundMoney(totalCapHit - postJuneDead)
+    };
+  });
 }
 
 function getFutureGuaranteedBaseSchedule(contract) {
@@ -3382,7 +3486,14 @@ function runSummerCamp() {
   if (G.phase !== "OFFSEASON" || G.offseasonStage !== "POST_DRAFT") return false;
   const overfull = G.teams.find(team => getRosterSlotCount(team) > 90);
   if (overfull) { alert(`${overfull.city} has more than 90 camp players.`); return false; }
-  G.teams.forEach(team => applyTrainingCampWear(team, G.year + 1));
+  G.teams.forEach(team => {
+    applyTrainingCampWear(team, G.year + 1);
+    team.roster.forEach(player => {
+      if (player.lastDetailedCampYear === G.year + 1) return;
+      player.lastDetailedCampYear = G.year + 1;
+      if (player.age <= 25) developDetailedRatings(player, 1, true);
+    });
+  });
   G.offseasonStage = "FINAL_ROSTER";
   G.teams.filter(team => team.id !== G.userTeamId).forEach(team => autoCutTo53(G, team.id));
   revealEligibleSleepers(G);
@@ -4257,7 +4368,9 @@ function startNextRegularSeason() {
   G.year += 1; G.week = 1; G.phase = "REGULAR";
   G.freeAgents = G.freeAgents.filter(player => !player.undraftedFreeAgent ||
     (player.hiddenTraits && player.hiddenTraits.includes("ChipOnShoulder") && !player.chipDiscovered));
-  G.freeAgents.forEach(player => { player.stats = {}; ensureStats(player); });
+  G.freeAgents.forEach(player => {
+    player.stats = {}; player.seasonStatTeams = []; delete player.seasonStatTeamsIncomplete; ensureStats(player);
+  });
   G.draftClass = genDraftClass(G.year + 1);
   initializeScoutingReports();
   G.offseasonStage = null;
@@ -4267,7 +4380,9 @@ function startNextRegularSeason() {
     t.clinchStatus = null;
     t.irActivationsUsed = 0;
     t.gmRosterFatigue = 0;
-    t.roster.forEach(p => { p.stats = {}; ensureStats(p); });
+    t.roster.forEach(p => {
+      p.stats = {}; p.seasonStatTeams = []; delete p.seasonStatTeamsIncomplete; ensureStats(p);
+    });
     ensureTeamGameplayState(t);
     applyTrainingCampWear(t, G.year);
   });
