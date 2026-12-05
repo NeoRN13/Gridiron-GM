@@ -42,6 +42,52 @@ const TEAMS_DATA = [
   { city:"Seabrook", name:"Sirens", abbr:"SBK", conf:"Continental", div:"West", mkt:1.35, primary:"#00897B", secondary:"#80CBC4" }
 ];
 
+const HISTORICAL_RECORDS_SEED = {
+  singleSeason: [
+    ["Passing Yards", 5477, "Edrin Vell", "QB", 0, 2017],
+    ["Passing TDs", 55, "Mavren Pell", "QB", 1, 2009],
+    ["Rushing Yards", 2105, "Toren Quillan", "RB", 2, 1996],
+    ["Rushing TDs", 28, "Soren Vossel", "RB", 3, 2004],
+    ["Receiving Yards", 1964, "Jalen Wrennor", "WR", 4, 2018],
+    ["Receptions", 149, "Rellan Corwin", "WR", 5, 2021],
+    ["Receiving TDs", 23, "Calen Wythe", "WR", 6, 1992],
+    ["Sacks", 22.5, "Davor Flintell", "DL", 7, 2001],
+    ["Interceptions", 14, "Veylan Orrick", "CB", 8, 1984],
+    ["Field Goals", 44, "Kellan Sorrel", "K", 9, 2012]
+  ],
+  career: [
+    ["Passing Yards", 89214, "Edrin Vell", "QB", 0, 2021],
+    ["Passing TDs", 649, "Mavren Pell", "QB", 1, 2016],
+    ["Rushing Yards", 18355, "Toren Quillan", "RB", 2, 2008],
+    ["Rushing TDs", 164, "Soren Vossel", "RB", 3, 2013],
+    ["Receiving Yards", 22895, "Jalen Wrennor", "WR", 4, 2020],
+    ["Receptions", 1549, "Rellan Corwin", "WR", 5, 2021],
+    ["Receiving TDs", 197, "Calen Wythe", "WR", 6, 2006],
+    ["Sacks", 200, "Davor Flintell", "DL", 7, 2011],
+    ["Interceptions", 81, "Veylan Orrick", "CB", 8, 2002],
+    ["Field Goals", 591, "Kellan Sorrel", "K", 9, 2020],
+    ["Head Coach Wins", 328, "Brennar Thorne", "HC", 10, 2015]
+  ]
+};
+const INAUGURAL_HOF_SEED = [
+  { playerId:"history-edrin-vell", name:"Edrin Vell", pos:"QB", primaryTeamId:0,
+    retirementYear:2021, inductionYear:2026, hofScore:120, firstBallot:true,
+    careerStats:{ passYds:89214 }, accolades:{}, isHistoricalSeed:true },
+  { playerId:"history-toren-quillan", name:"Toren Quillan", pos:"RB", primaryTeamId:2,
+    retirementYear:2008, inductionYear:2013, hofScore:110, firstBallot:true,
+    careerStats:{ rushYds:18355 }, accolades:{}, isHistoricalSeed:true },
+  { playerId:"history-davor-flintell", name:"Davor Flintell", pos:"DL", primaryTeamId:7,
+    retirementYear:2011, inductionYear:2016, hofScore:105, firstBallot:true,
+    careerStats:{ sacks:200 }, accolades:{}, isHistoricalSeed:true }
+].map(entry => ({ ...entry,
+  primaryTeamName:`${TEAMS_DATA[entry.primaryTeamId].city} ${TEAMS_DATA[entry.primaryTeamId].name}` }));
+Object.keys(HISTORICAL_RECORDS_SEED).forEach(scope => {
+  HISTORICAL_RECORDS_SEED[scope] = HISTORICAL_RECORDS_SEED[scope].map(
+    ([category, value, name, pos, teamId, year]) => ({
+      category, value, name, pos, teamId, year, isHistoricalSeed:true
+    }));
+});
+
 const POS_TARGETS = { QB:3, RB:4, WR:6, TE:3, OL:9, DL:8, LB:7, CB:6, S:4, K:1, P:1, LS:1 };
 const DEPTH_CHART_POSITIONS = Object.keys(POS_TARGETS);
 const SUB_PACKAGE_POSITIONS = {
@@ -238,10 +284,10 @@ function ensurePlayerAccolades(player) {
   return player;
 }
 
-function ensureLeagueHistory() {
-  if (!G.leagueHistory || typeof G.leagueHistory !== "object" || Array.isArray(G.leagueHistory))
-    G.leagueHistory = {};
-  const history = G.leagueHistory;
+function ensureLeagueHistory(state = G) {
+  if (!state.leagueHistory || typeof state.leagueHistory !== "object" || Array.isArray(state.leagueHistory))
+    state.leagueHistory = {};
+  const history = state.leagueHistory;
   ["seasons", "hallOfFame", "retiredPlayers", "hofProcessedYears"].forEach(key => {
     if (!Array.isArray(history[key])) history[key] = [];
   });
@@ -256,6 +302,7 @@ function ensureLeagueHistory() {
 
 function ensureTeamGameplayState(team) {
   if (!team || !Array.isArray(team.roster)) return;
+  if (!["normal", "high"].includes(team.campIntensity)) team.campIntensity = "normal";
   team.roster.forEach(ensurePlayerMedicalState);
   if (!Number.isInteger(team.irActivationsUsed) || team.irActivationsUsed < 0)
     team.irActivationsUsed = 0;
@@ -498,7 +545,13 @@ function getProspectScoutingReport(teamId, prospectId) {
   return G.scoutingReports[teamId][prospectId] || null;
 }
 
-function getPlayerMarketAav(player) {
+function isLateVeteranFreeAgent(player) {
+  return Boolean(G && G.phase === "OFFSEASON" && G.offseasonStage === "FINAL_ROSTER" &&
+    Array.isArray(G.freeAgents) && G.freeAgents.includes(player) && player.ovr >= 72 &&
+    player.ovr <= 79 && getAccruedSeasons(player) > 0);
+}
+
+function getPlayerMarketAav(player, ignoreLateDiscount = false) {
   const positionValue = POSITION_MARKET_AAV[player.pos] || 2;
   const ageFactor = player.age <= 25 ? 1.05 : player.age <= 28 ? 1 : player.age === 29 ? 0.9 :
     player.age === 30 ? 0.8 : player.age === 31 ? 0.68 : player.age === 32 ? 0.56 : 0.45;
@@ -506,7 +559,9 @@ function getPlayerMarketAav(player) {
     ? G.pendingSeasonRollover.nextLeagueBaseCap
     : G && G.leagueBaseCap;
   const capIndex = Number.isFinite(capBase) ? capBase / 255 : 1;
-  return round1(Math.max(0.9, positionValue * Math.pow(1.075, player.ovr - 90) * ageFactor * capIndex));
+  const market = round1(Math.max(0.9, positionValue * Math.pow(1.075, player.ovr - 90) *
+    ageFactor * capIndex));
+  return !ignoreLateDiscount && isLateVeteranFreeAgent(player) ? roundMoney(market * 0.82) : market;
 }
 
 function getPlayerPreferences(player) {
@@ -1137,8 +1192,10 @@ function initNewLeague(userTeamIdx = 31, settings = null) {
   };
   ensureSettingsDefaults(G);
   G.scoutingReports = createScoutingReports(G.teams, G.draftClass);
-  ensureLeagueHistory();
+  ensureHistoricalSeeds(G);
   G.teams.forEach(team => { ensureTeamGameplayState(team); applyTrainingCampWear(team, G.year); });
+  const capFailure = ensureCpuCapCompliance();
+  if (capFailure) throw new Error(`${capFailure.team.city} ${capFailure.team.name} cannot clear its ${fmtM(capFailure.deficit)} cap deficit.`);
   G.staffCandidates = [];
   G.staffCandidateNextId = 1;
   G.teams.forEach(team => generateOwnerMandate(team, G.year));

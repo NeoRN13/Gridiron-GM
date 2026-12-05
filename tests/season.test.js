@@ -4,6 +4,185 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 
+test("matchup sack rates respond to protection and mobile quarterbacks", async () => {
+  const context = await createGame();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    let seed = 39812;
+    Math.random = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+    const offense = G.teams[0], defense = G.teams[1];
+    offense.staff.oc.preferredScheme = "Vertical Play-Action";
+    defense.roster.filter(p => p.pos === "DL" || p.pos === "LB").forEach(p => {
+      p.ovr = 70; p.runDefense = 70;
+    });
+    const edge = defense.roster.find(p => p.pos === "DL");
+    edge.ovr = 99; edge.passRush = edge.speedRush = edge.powerRush = 99;
+    defense.subPackages.rushEDGE = edge.id;
+    const qb = getTeamDepthPlayers(offense, "QB", 1)[0];
+    offense.gameMedicalPrepared = defense.gameMedicalPrepared = true;
+    function sample(block, mobile) {
+      offense.roster.filter(p => p.pos === "OL").forEach(p => { p.ovr = block; p.passBlock = block; });
+      qb.archetype = mobile ? "Scrambler" : "Field General";
+      qb.mobility = mobile ? 99 : 50;
+      edge.stats.sacks = 0;
+      for (let i = 0; i < 2400; i++) creditPossessionStats(offense, defense, false, false);
+      return edge.stats.sacks / 2400 * 12 * 17;
+    }
+    return JSON.stringify({ poor:sample(55, false), solid:sample(88, false), mobile:sample(88, true) });
+  })()`, context));
+  assert.ok(result.poor > result.mobile * 1.8, JSON.stringify(result));
+  assert.ok(result.solid >= 12 && result.solid <= 17, JSON.stringify(result));
+});
+
+test("summer camp development and late veteran prices respect eligibility", async () => {
+  const context = await createGame();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    const team = G.teams[0], rookie = team.roster[0], veteran = team.roster[1];
+    rookie.accruedSeasons = 0; rookie.awareness = 70; rookie.playRecognition = 70;
+    veteran.age = 30; veteran.accruedSeasons = 7; veteran.ovr = 76;
+    team.campIntensity = "high";
+    Math.random = () => 0.5;
+    applyTrainingCampWear(team, G.year + 1);
+    const first = [rookie.awareness, rookie.playRecognition, rookie.campWear, veteran.campWear];
+    applyTrainingCampWear(team, G.year + 1);
+    G.freeAgents.push(veteran);
+    G.phase = "OFFSEASON"; G.offseasonStage = "FREE_AGENCY";
+    const normal = getPlayerMarketAav(veteran);
+    const normalTerms = getPlayerAskingTerms(veteran);
+    G.offseasonStage = "FINAL_ROSTER";
+    const discounted = getPlayerMarketAav(veteran);
+    const discountedTerms = getPlayerAskingTerms(veteran);
+    veteran.ovr = 80; const outOfRange = getPlayerMarketAav(veteran);
+    G.offseasonStage = "FREE_AGENCY"; const regularOutOfRange = getPlayerMarketAav(veteran);
+    return JSON.stringify({first, second:rookie.awareness, normal, discounted, normalTerms, discountedTerms, outOfRange, regularOutOfRange});
+  })()`, context));
+  assert.ok(result.first[0] >= 71 && result.first[0] <= 72);
+  assert.equal(result.first[0], result.first[1]);
+  assert.equal(result.second, result.first[0]);
+  assert.equal(result.first[3] - result.first[2], 5);
+  assert.ok(result.discounted / result.normal >= 0.8 && result.discounted / result.normal <= 0.85);
+  for (const key of ["baseSalary", "signingBonus", "playingTimeBonus", "milestoneBonus"]) {
+    if (result.normalTerms[key]) assert.ok(Math.abs(result.discountedTerms[key] / result.normalTerms[key] - 0.82) < 0.00001);
+  }
+  assert.equal(result.outOfRange, result.regularOutOfRange);
+});
+
+test("CPU cap compliance handles multiple seasons and reports impossible deficits", async () => {
+  const context = await createGame();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    const team = G.teams[0];
+    const spaces = [];
+    for (let season = 0; season < 3; season++) {
+      G.phase = "OFFSEASON"; G.offseasonStage = "FINAL_ROSTER";
+      G.leagueBaseCap = 255;
+      team.rolloverCap = 0; team.deadCapCurrent = 0;
+      const contract = team.roster.find(p => p.squad === "ACTIVE").contract;
+      contract.baseSalary += Math.max(0, getTeamCapInfo(team).space + 8);
+      if (!startNextRegularSeason()) return JSON.stringify({ failure:"start" });
+      spaces.push(G.teams.filter(candidate => candidate.id !== G.userTeamId)
+        .map(candidate => getTeamCapInfo(candidate).space));
+      G.schedule.forEach((week, index) => {
+        G.week = index + 1;
+        const game = week.find(entry => entry.homeId === team.id || entry.awayId === team.id);
+        if (game) simSingleGame(game, false);
+      });
+      G.teams.forEach(t => t.roster.forEach(p => { p.restructuredThisYear = false; }));
+    }
+    team.deadCapCurrent += 10000;
+    const failure = ensureCpuCapCompliance();
+    return JSON.stringify({spaces, failure:failure && failure.team.id, deficit:failure && failure.deficit});
+  })()`, context));
+  assert.equal(result.spaces.length, 3);
+  assert.ok(result.spaces.every(season => season.length === 31 && season.every(space => space >= 0)));
+  assert.equal(result.failure, 0);
+  assert.ok(result.deficit > 0);
+});
+
+test("fourth-quarter leads shift opportunities to runs and backups", async () => {
+  const context = await createGame();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    let seed = 92;
+    Math.random = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+    const offense = G.teams[0], defense = G.teams[1];
+    offense.gameMedicalPrepared = defense.gameMedicalPrepared = true;
+    const quarterbacks = getTeamDepthPlayers(offense, "QB", 2);
+    function sample(lead) {
+      offense.roster.forEach(p => { p.stats = createEmptyPlayerStats(); });
+      for (let i = 0; i < 180; i++) creditPossessionStats(offense, defense, false, false, {quarter:4, lead});
+      return { passes:quarterbacks.reduce((n, p) => n + p.stats.passAtt, 0),
+        backup:quarterbacks[1].stats.passAtt,
+        rushes:offense.roster.reduce((n, p) => n + p.stats.rushAtt, 0) };
+    }
+    return JSON.stringify({ close:sample(0), blowout:sample(28) });
+  })()`, context));
+  assert.ok(result.blowout.passes < result.close.passes / 3);
+  assert.ok(result.blowout.rushes > result.close.rushes);
+  assert.ok(result.blowout.backup > 0);
+});
+
+test("passing and rushing production respond to opposing unit ratings", async () => {
+  const context = await createGame();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    let seed;
+    Math.random = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+    const offense = G.teams[0], defense = G.teams[1];
+    offense.gameMedicalPrepared = defense.gameMedicalPrepared = true;
+    const qb = getTeamDepthPlayers(offense, "QB", 1)[0];
+    function sample(good) {
+      seed = 126;
+      offense.roster.forEach(p => {
+        p.stats = createEmptyPlayerStats();
+        if (p.pos === "OL") p.passBlock = p.runBlock = good ? 95 : 55;
+        if (["WR", "TE", "RB"].includes(p.pos)) p.routeRunning = good ? 95 : 55;
+      });
+      defense.roster.forEach(p => {
+        if (["CB", "S"].includes(p.pos)) p.manCoverage = p.zoneCoverage = good ? 55 : 95;
+        if (["DL", "LB"].includes(p.pos)) p.runDefense = good ? 55 : 95;
+      });
+      for (let i = 0; i < 300; i++) creditPossessionStats(offense, defense, false, false);
+      return {pass:qb.stats.passYds, rush:offense.roster.reduce((sum, p) => sum + p.stats.rushYds, 0)};
+    }
+    return JSON.stringify({good:sample(true), bad:sample(false)});
+  })()`, context));
+  assert.ok(result.good.pass > result.bad.pass * 1.3, JSON.stringify(result));
+  assert.ok(result.good.rush > result.bad.rush * 1.5, JSON.stringify(result));
+});
+
+test("v2 saves hydrate missing historical entries on load", async () => {
+  const context = await createGame();
+  await vm.runInContext(`(() => {
+    G.leagueHistory = { records:{singleSeason:{"Passing Yards":{value:6000, name:"Active Holder"}},
+      career:{}}, hallOfFame:[] };
+    return saveGame();
+  })()`, context);
+  await vm.runInContext("loadSaveSlot(1)", context);
+  const result = JSON.parse(vm.runInContext(`JSON.stringify({
+    record:G.leagueHistory.records.singleSeason["Passing Yards"],
+    seeded:G.leagueHistory.records.career["Passing Yards"], hall:G.leagueHistory.hallOfFame.length,
+    version:G.schemaVersion
+  })`, context));
+  assert.equal(result.version, 2);
+  assert.equal(result.record.name, "Active Holder");
+  assert.equal(result.seeded.value, 89214);
+  assert.ok(result.hall > 0);
+});
+
+test("an impossible CPU cap deficit prevents Week 1 without partial roster moves", async () => {
+  const context = await createGame();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    G.phase = "OFFSEASON"; G.offseasonStage = "FINAL_ROSTER";
+    const team = G.teams[0];
+    team.deadCapCurrent = 20000;
+    const before = JSON.stringify({roster:team.roster, freeAgents:G.freeAgents, dead:team.deadCapCurrent});
+    let message = "";
+    try { startNextRegularSeason(); } catch (error) { message = error.message; }
+    return JSON.stringify({message, phase:G.phase,
+      restored:before === JSON.stringify({roster:G.teams[0].roster, freeAgents:G.freeAgents, dead:G.teams[0].deadCapCurrent})});
+  })()`, context));
+  assert.match(result.message, /cannot clear its .* cap deficit/);
+  assert.equal(result.phase, "OFFSEASON");
+  assert.equal(result.restored, true);
+});
+
 test("almanac awards, quotas, comeback and downstream honors are idempotent", async () => {
   const context = await createGame();
   const result = vm.runInContext(`(() => {
@@ -103,15 +282,47 @@ test("Hall of Fame observes five-year eligibility and does not repeat a class", 
     player.pos = "QB"; player.mvps = 3; player.allLeagueFirst = 6;
     archiveRetiredPlayer(player, G.teams[0], 2026);
     inductHallOfFame(2030);
-    const early = G.leagueHistory.hallOfFame.length;
+    const early = G.leagueHistory.hallOfFame.filter(entry => !entry.isHistoricalSeed).length;
     inductHallOfFame(2031); inductHallOfFame(2031);
-    return JSON.stringify({early, inducted:G.leagueHistory.hallOfFame});
+    return JSON.stringify({early, inducted:G.leagueHistory.hallOfFame.filter(entry => !entry.isHistoricalSeed)});
   })()`, context);
   const data = JSON.parse(result);
   assert.equal(data.early, 0);
   assert.equal(data.inducted.length, 1);
   assert.equal(data.inducted[0].inductionYear, 2031);
   assert.equal(data.inducted[0].firstBallot, true);
+});
+
+test("historical seeds hydrate idempotently and retain stronger active records", async () => {
+  const context = await createGame();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    const records = G.leagueHistory.records;
+    records.singleSeason["Passing Yards"] = { value:6000, name:"Active Holder" };
+    records.career["Passing TDs"] = { value:100, name:"Old Holder" };
+    const before = G.leagueHistory.hallOfFame.length;
+    ensureHistoricalSeeds(G); ensureHistoricalSeeds(G);
+    almanacView = "RECORDS"; const recordView = viewAlmanac();
+    almanacView = "HOF"; const hofView = viewAlmanac();
+    return JSON.stringify({ records, before, after:G.leagueHistory.hallOfFame.length,
+      hall:G.leagueHistory.hallOfFame, recordView, hofView, seeds:HISTORICAL_RECORDS_SEED });
+  })()`, context));
+  assert.equal(result.records.singleSeason["Passing Yards"].name, "Active Holder");
+  assert.equal(result.records.career["Passing TDs"].value, 649);
+  assert.equal(result.records.singleSeason.Receptions.value, 149);
+  assert.equal(result.records.career["Head Coach Wins"].value, 328);
+  assert.deepEqual(result.seeds.singleSeason.map(entry => entry.value),
+    [5477, 55, 2105, 28, 1964, 149, 23, 22.5, 14, 44]);
+  assert.deepEqual(result.seeds.career.map(entry => entry.value),
+    [89214, 649, 18355, 164, 22895, 1549, 197, 200, 81, 591, 328]);
+  assert.equal(result.before, result.after);
+  assert.match(result.recordView, /Pre-Era Record/);
+  assert.match(result.hofView, /Charter HOF/);
+  for (const entry of [...result.seeds.singleSeason, ...result.seeds.career]) {
+    assert.equal(entry.isHistoricalSeed, true);
+    assert.ok(entry.year >= 1984 && entry.year <= 2021);
+    assert.doesNotMatch(entry.name, /\b(?:Brady|Manning|Rice|Smith|Favre|Brees|Montana|Sanders|Shula|Belichick)\b/i);
+  }
+  assert.ok(result.hall.every(entry => entry.isHistoricalSeed));
 });
 
 test("almanac hydration preserves existing v2 history and escapes names", async () => {
@@ -189,12 +400,13 @@ test("regular-season field goals and coach wins feed the record book", async () 
   const data = JSON.parse(result);
   assert.ok(data.goals > 0);
   assert.ok(data.goalRecord.value > 0);
-  assert.equal(data.coachRecord.value, 1);
+  assert.equal(data.coachRecord.value, 328);
 });
 
 test("all player record categories use regular-season and career totals without duplicate news", async () => {
   const context = await createGame();
   const result = vm.runInContext(`(() => {
+    G.leagueHistory.records = { singleSeason:{}, career:{} };
     const player = G.teams[0].roster[0];
     player.stats = createEmptyPlayerStats(); player.stats.games = 17;
     player.regularCareerStats = createEmptyPlayerStats();
@@ -232,7 +444,7 @@ test("existing v2 career totals and missed-game history remain usable", async ()
       cpoy:G.leagueHistory.seasons[0].awards.cpoy.playerId });
   })()`, context);
   const data = JSON.parse(result);
-  assert.equal(data.priorRecord, 34000);
+  assert.equal(data.priorRecord, 89214);
   assert.equal(data.career, 34000);
   assert.ok(data.cpoy);
 });
