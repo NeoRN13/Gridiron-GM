@@ -92,6 +92,8 @@ function render() {
   else if (currentTab === "draft") main.innerHTML = viewDraft();
   else if (currentTab === "compensatory") main.innerHTML = viewCompensatoryTracker();
   else if (currentTab === "league") main.innerHTML = viewLeague();
+  else if (currentTab === "depth-chart") main.innerHTML = viewDepthChart();
+  else if (currentTab === "trade") main.innerHTML = viewTradeHub();
   else if (currentTab === "stats") main.innerHTML = viewStats();
   else if (currentTab === "gm") main.innerHTML = viewGmOffice();
 }
@@ -206,6 +208,7 @@ async function loadSaveSlot(slotId) {
   }
   activeSaveSlotId = slotId;
   G = slot.game;
+  G.teams.forEach(ensureTeamGameplayState);
   ensureGmCareer();
   const needsStaffMarket = !Array.isArray(G.staffCandidates) && G.phase === "OFFSEASON";
   ensureFrontOffice();
@@ -470,6 +473,7 @@ function viewHub() {
   }).join("") : `<div style="color:var(--muted);font-size:12px">Simulate a week to view drive results and live penalty offenders.</div>`;
 
   return `
+    ${isLateSeasonYouthRotationActive(t) ? `<div class="card"><span class="badge rookie">${lateSeasonRotationLabel(t)}</span></div>` : ""}
     ${nextMatchHtml}
     ${G.progressionReport ? `<div class="card"><button class="secondary" style="width:100%" onclick="openProgressionReport()">Offseason Progression &amp; Retirement Report</button></div>` : ""}
     <div class="card"><button class="secondary" style="width:100%" onclick="returnToTitleScreen()">Save & Return to Title Screen</button></div>
@@ -1461,12 +1465,138 @@ function viewLeague() {
       </div>
       ${sorted.map((t, i) => `
         <div class="row" style="${t.id===G.userTeamId?'background:rgba(56,189,248,0.1);padding:8px;border-radius:6px':''}">
-          <div><b>#${i+1} ${t.city} ${t.name}</b> <span class="badge">${t.conf} ${t.div}</span></div>
+          <div><b>#${i+1} ${t.city} ${t.name}</b> <span class="badge">${t.conf} ${t.div}</span>
+            ${t.clinchStatus ? `<span class="badge ${t.clinchStatus === "e" ? "ps" : "ovr"}">${({ z:"z — #1 Seed", y:"y — Division", x:"x — Clinched", e:"e — Eliminated" })[t.clinchStatus]}</span>` : ""}
+          </div>
           <div><b>${t.wins}-${t.losses}</b> <span class="sub-meta">(${t.pf - t.pa >= 0 ? "+" : ""}${t.pf - t.pa})</span></div>
         </div>
       `).join("")}
     </div>
   `;
+}
+
+function viewTradeHub() {
+  const team = G.teams[G.userTeamId];
+  const open = isTradeWindowOpen();
+  const players = team.roster.filter(player => player.squad === "ACTIVE")
+    .sort((a, b) => b.ovr - a.ovr);
+  return `
+    <div class="card">
+      <div class="card-header"><span>Trade Hub</span><span class="badge ${open ? "ovr" : "ps"}">${open ? "Trade Window Open" : "Locked"}</span></div>
+      ${open
+        ? `<p class="sub-meta">Player and draft-pick trades are available through Week 9 and during the offseason.</p>`
+        : `<div class="negotiation-indicator" data-level="unlikely"><b>Trade Deadline Passed (Reopens in Offseason)</b><div class="sub-meta">Player and draft-pick trades are locked for the rest of the season and playoffs.</div></div>`}
+      ${players.map(player => `<div class="row"><span><b>${escapeGmText(player.name)}</b> • ${player.pos} • OVR ${player.ovr}</span>
+        <button class="sm secondary" ${open ? "" : "disabled"} onclick="openPlayerTradeModal('${player.id}')">Propose Trade</button></div>`).join("")}
+    </div>`;
+}
+
+function viewDepthChart() {
+  const team = G.teams[G.userTeamId];
+  ensureTeamGameplayState(team);
+  const profile = getDefenseFrontProfile(team);
+  const renderPosition = position => {
+    const players = getTeamDepthOrder(team, position);
+    return `<section class="card"><div class="card-header"><span>${position}</span><span class="sub-meta">${players.length} players</span></div>
+      ${players.map((player, index) => `<div class="row">
+        <span><b>${index + 1}.</b> ${escapeGmText(player.name)} • OVR ${player.ovr} • Age ${player.age}</span>
+        <span><select aria-label="Assign ${escapeGmText(player.name)} depth position" style="width:auto" onchange="setDepthChartPosition(${team.id},'${player.id}',this.value)">
+          ${DEPTH_CHART_POSITIONS.map(candidate => `<option value="${candidate}" ${candidate === position ? "selected" : ""}>${candidate}</option>`).join("")}
+        </select>
+        <button class="sm secondary" ${index === 0 ? "disabled" : ""} onclick="moveDepthChartPlayerFromUi(${team.id},'${position}','${player.id}',-1)">Move Up</button>
+        <button class="sm secondary" ${index === players.length - 1 ? "disabled" : ""} onclick="moveDepthChartPlayerFromUi(${team.id},'${position}','${player.id}',1)">Move Down</button></span>
+      </div>`).join("") || `<div class="sub-meta">No players assigned.</div>`}
+    </section>`;
+  };
+  const specialist = (key, label) => {
+    const candidates = getSubPackageCandidates(team, key);
+    return `<label>${label}<select onchange="setSubPackageSpecialistFromUi('${key}',this.value)">
+      <option value="">Coach default</option>${candidates.map(player =>
+        `<option value="${player.id}" ${team.subPackages[key] === player.id ? "selected" : ""}>${escapeGmText(player.name)} • ${player.pos} • OVR ${player.ovr}</option>`).join("")}
+    </select></label>`;
+  };
+  return `
+    <div class="card">
+      <div class="card-header"><span>Depth Chart</span><span class="badge">${profile.label} Base Front</span></div>
+      <div class="grid-3">
+        <button onclick="autoSortDepthChartFromUi(${team.id},'best')">Auto-Sort: Best OVR</button>
+        <button class="secondary" onclick="autoSortDepthChartFromUi(${team.id},'youth')">Auto-Sort: Develop Youth</button>
+        <button class="secondary" onclick="resetDepthChartFromUi(${team.id})">Reset to Coach Default</button>
+      </div>
+      ${isLateSeasonYouthRotationActive(team) ? `<div class="negotiation-indicator" data-level="consider" style="margin-top:10px"><b>${lateSeasonRotationLabel(team)}</b></div>` : ""}
+      <label style="margin-top:10px">Late-Season Youth Rotation
+        <select onchange="setLateSeasonYouthRotation(this.value)">
+          <option value="auto" ${team.lateSeasonYouthRotation === "auto" ? "selected" : ""}>Auto</option>
+          <option value="always" ${team.lateSeasonYouthRotation === "always" ? "selected" : ""}>Always (Weeks 15–18)</option>
+          <option value="off" ${team.lateSeasonYouthRotation === "off" ? "selected" : ""}>Off</option>
+        </select>
+      </label>
+    </div>
+    <div class="card"><div class="card-header"><span>Offense</span><span class="sub-meta">${getOffensePackageProfile(team).scheme}</span></div>
+      ${["QB","RB","WR","TE","OL"].map(renderPosition).join("")}</div>
+    <div class="card"><div class="card-header"><span>Defense</span><span class="sub-meta">${profile.label} • ${profile.dl} DL / ${profile.lb} LB starters</span></div>
+      ${["DL","LB","CB","S"].map(renderPosition).join("")}</div>
+    <div class="card"><div class="card-header"><span>Special Teams</span></div>
+      ${["K","P","LS"].map(renderPosition).join("")}</div>
+    <div class="card">
+      <div class="card-header"><span>Situational &amp; Sub-Packages</span></div>
+      ${specialist("slotWR","Slot WR • 11 personnel")}
+      ${specialist("thirdDownRB","3rd-Down / Receiving RB")}
+      ${specialist("goalLineRB","Goal-Line / Short-Yardage RB")}
+      ${specialist("nickelCB","Nickel CB")}
+      ${specialist("dimeDB","Dime DB")}
+      ${specialist("rushEDGE","Sub-Package Rush EDGE")}
+      ${specialist("kickReturner","Kick Returner (KR)")}
+      ${specialist("puntReturner","Punt Returner (PR)")}
+    </div>`;
+}
+
+function lateSeasonRotationLabel(team) {
+  const reason = team.clinchStatus === "e" ? "Eliminated from Playoffs" :
+    team.clinchStatus === "z" ? "#1 Seed Clinched" : "Late-Season Youth Rotation";
+  return `${reason} — Youth Evaluation Rotation Active`;
+}
+
+function setLateSeasonYouthRotation(mode) {
+  if (!setTeamYouthRotation(G.userTeamId, mode)) return false;
+  saveGame();
+  render();
+  return true;
+}
+
+function setDepthChartPosition(teamId, playerId, position) {
+  if (!assignDepthChartPosition(teamId, playerId, position)) return false;
+  saveGame();
+  render();
+  return true;
+}
+
+function moveDepthChartPlayerFromUi(teamId, position, playerId, direction) {
+  if (!moveDepthChartPlayer(teamId, position, playerId, direction)) return false;
+  saveGame();
+  render();
+  return true;
+}
+
+function autoSortDepthChartFromUi(teamId, mode) {
+  if (!autoSortDepthChart(teamId, mode)) return false;
+  saveGame();
+  render();
+  return true;
+}
+
+function resetDepthChartFromUi(teamId) {
+  if (!resetDepthChartToCoachDefault(teamId)) return false;
+  saveGame();
+  render();
+  return true;
+}
+
+function setSubPackageSpecialistFromUi(key, playerId) {
+  if (!setSubPackageSpecialist(G.userTeamId, key, playerId)) return false;
+  saveGame();
+  render();
+  return true;
 }
 
 function viewPlayoffs() {
@@ -1617,7 +1747,7 @@ function openPlayerModal(playerId) {
         </label><button class="success" onclick="submitPlayerRestructure('${p.id}')">Restructure Base / Roster Bonus</button>` : ""}
       ${G.phase === "CONTRACT_DECISIONS" && p.squad === "ACTIVE" && !p.pendingContract && !p.pendingRelease
         ? `<button class="secondary" onclick="openFreeAgentNegotiationModal('${p.id}', true)">Negotiate Extension</button>` : ""}
-      ${p.squad === "ACTIVE" && ["REGULAR", "OFFSEASON"].includes(G.phase)
+      ${p.squad === "ACTIVE" && isTradeWindowOpen()
         ? `<button class="secondary" onclick="openPlayerTradeModal('${p.id}')">Propose Player Trade</button>` : ""}
       <button class="danger" onclick="cutPlayer('${p.id}', false)">Release Player (Standard Cut)</button>
       ${canDesignatePostJune1 ? `<button class="secondary" ${postJune1CutsRemaining === 0 ? "disabled" : ""} onclick="cutPlayer('${p.id}', true)">Designate Post-June 1 Cut (${postJune1CutsRemaining}/2 remaining)</button>` : ""}
@@ -1627,6 +1757,7 @@ function openPlayerModal(playerId) {
 }
 
 function openPlayerTradeModal(playerId, partnerId) {
+  if (!isTradeWindowOpen()) return;
   const team = G.teams[G.userTeamId];
   const player = team.roster.find(candidate => candidate.id === playerId && candidate.squad === "ACTIVE");
   if (!player) return;
@@ -1655,6 +1786,7 @@ function openPlayerTradeModal(playerId, partnerId) {
 }
 
 function confirmPlayerTrade(playerId, partnerId) {
+  if (!isTradeWindowOpen()) { alert("Trade Deadline Passed (Reopens in Offseason)."); return; }
   const team = G.teams[G.userTeamId], partner = G.teams[partnerId];
   const player = team.roster.find(candidate => candidate.id === playerId);
   const incoming = partner.roster.find(candidate => candidate.id === document.getElementById("tradeIncoming").value);
