@@ -55,7 +55,8 @@ const SCHEDULE_RULES_VERSION = 3;
 const MAX_SAVE_SLOTS = 5;
 const SAVE_DATABASE_NAME = "gridiron_gm_saves";
 const SAVE_OBJECT_STORE = "franchises";
-const PLAYER_STAT_KEYS = ["games","passAtt","passCmp","passYds","passTD","ints","rushAtt","rushYds","rushTD","recTargets","rec","recYds","recTD","tackles","sacks","defInts","fumLost","forcedFumbles","penalties","penYds"];
+const PLAYER_STAT_KEYS = ["games","starts","snaps","fgMade","passAtt","passCmp","passYds","passTD","ints","rushAtt","rushYds","rushTD","recTargets","rec","recYds","recTD","tackles","sacks","defInts","fumLost","forcedFumbles","penalties","penYds"];
+const PLAYER_ACCOLADE_KEYS = ["mvps","opoys","dpoys","oroys","droys","cpoys","allLeagueFirst","allLeagueSecond","allStarSelections","championships"];
 const FIRST_NAMES = ["Alden","Bran","Caius","Corven","Dael","Emric","Fen","Garrick","Hollis","Iven","Joric","Kael","Lennox","Marek","Nolan","Orin","Perrin","Quill","Riven","Silas","Tavian","Ulric","Vesper","Wilder","Xander","Yoren","Zane","Zevin"];
 const LAST_NAMES = ["Arden","Blackthorn","Brightwell","Calder","Dunmar","Everett","Fairwind","Gale","Hawthorne","Iverson","Jaxley","Kestrel","Larkspur","Marlow","North","Oakley","Pryce","Quarry","Redmond","Stonefield","Talis","Vale","Weston","Whitlock","York","Zander"];
 const generateFictionalName = () => `${pick(FIRST_NAMES)} ${pick(LAST_NAMES)}`;
@@ -219,6 +220,32 @@ function ensurePlayerMedicalState(player) {
   return player;
 }
 
+function ensurePlayerAccolades(player) {
+  PLAYER_ACCOLADE_KEYS.forEach(key => {
+    if (!Number.isFinite(player[key]) || player[key] < 0) player[key] = 0;
+  });
+  if (!Number.isFinite(player.allProHonors)) player.allProHonors = player.allLeagueFirst + player.allLeagueSecond;
+  if (!Number.isFinite(player.proBowlHonors)) player.proBowlHonors = player.allStarSelections;
+  if (!Array.isArray(player.honors)) player.honors = [];
+  return player;
+}
+
+function ensureLeagueHistory() {
+  if (!G.leagueHistory || typeof G.leagueHistory !== "object" || Array.isArray(G.leagueHistory))
+    G.leagueHistory = {};
+  const history = G.leagueHistory;
+  ["seasons", "hallOfFame", "retiredPlayers", "hofProcessedYears"].forEach(key => {
+    if (!Array.isArray(history[key])) history[key] = [];
+  });
+  if (!history.records || typeof history.records !== "object" || Array.isArray(history.records))
+    history.records = {};
+  ["singleSeason", "career"].forEach(key => {
+    if (!history.records[key] || typeof history.records[key] !== "object" || Array.isArray(history.records[key]))
+      history.records[key] = {};
+  });
+  return history;
+}
+
 function ensureTeamGameplayState(team) {
   if (!team || !Array.isArray(team.roster)) return;
   team.roster.forEach(ensurePlayerMedicalState);
@@ -333,6 +360,7 @@ function createCoachStaff(role) {
   };
   const options = roleOptions[role];
   return {
+    id: "coach_" + Math.random().toString(36).slice(2, 12),
     name: generateFictionalName(),
     age: rand(35, 68),
     rating: rand(options.rating[0], options.rating[1]),
@@ -545,6 +573,7 @@ function genPlayer(pos, isRookie = false, tier = "depth") {
     contract: { yearsLeft: yrs, baseSalary: baseSal, proratedBonus: bonusPerYr, originalYears: yrs },
     stats: createEmptyPlayerStats(),
     careerStats: createEmptyPlayerStats(),
+    ...Object.fromEntries(PLAYER_ACCOLADE_KEYS.map(key => [key, 0])),
     careerStatsLastAddedYear: null,
     lastSeasonYear: null
   };
@@ -1097,6 +1126,7 @@ function initNewLeague(userTeamIdx = 31) {
     news: ["2026 Season Ready! Manage your 53-man active roster, 16-man practice squad, cap rollover, and stadium revenue."]
   };
   G.scoutingReports = createScoutingReports(G.teams, G.draftClass);
+  ensureLeagueHistory();
   G.teams.forEach(team => { ensureTeamGameplayState(team); applyTrainingCampWear(team, G.year); });
   G.staffCandidates = [];
   G.staffCandidateNextId = 1;

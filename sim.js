@@ -410,7 +410,7 @@ function getProgressionCoach(team, pos) {
   return team.staff[role] ? team.staff[role].rating : 60;
 }
 
-// Games played and depth rank are available; the simulation does not track snaps.
+// Progression uses a bounded games-and-depth proxy for playing time.
 function getProgressionPlayingTime(player, team) {
   if (!team || player.squad !== "ACTIVE") return 0;
   const games = Math.max(1, Math.min(17, team.wins + team.losses || 17));
@@ -1289,7 +1289,14 @@ function simSingleGame(game, isUserGame) {
     tm.roster.filter(player => player.squad === "ACTIVE" && isPlayerAvailable(player)).forEach(player => {
       const stats = ensureStats(player);
       stats.games += 1;
-      stats.snaps = (stats.snaps || 0) + Math.round(65 * player.snapShare);
+      stats.snaps += Math.round(65 * player.snapShare);
+      const slots = { QB:1, RB:1, WR:3, TE:1, OL:5, DL:4, EDGE:2, LB:3, CB:2, S:2, K:1, P:1, LS:1 };
+      if (getTeamPlayerDepthRank(tm, player, true).rank < (slots[player.pos] || 1)) stats.starts++;
+      if (G.phase === "REGULAR") {
+        player.almanacStatsYear = G.year;
+        if (!player.historyTeamGames) player.historyTeamGames = {};
+        player.historyTeamGames[tm.id] = (player.historyTeamGames[tm.id] || 0) + 1;
+      }
     });
   });
 
@@ -1333,6 +1340,8 @@ function simSingleGame(game, isUserGame) {
     } else if (roll > 48 && possessionYds >= 24) {
       creditPossessionStats(offTeam, defTeam, false, false);
       if (isHomeOff) hScore += 3; else aScore += 3;
+      const kicker = getTeamDepthPlayers(offTeam, "K", 1)[0];
+      if (kicker) ensureStats(kicker).fgMade++;
       creditReturnStats(defTeam, "kickoff");
       if (isUserGame) logs.push({ type:"SCORE", qtr, text:`Q${qtr}: ${offTeam.name} kicks a field goal.` });
     } else {
@@ -1344,7 +1353,10 @@ function simSingleGame(game, isUserGame) {
   }
 
   if (hScore === aScore) {
-    if (Math.random() < 0.52) hScore += 3; else aScore += 3;
+    const winner = Math.random() < 0.52 ? home : away;
+    if (winner === home) hScore += 3; else aScore += 3;
+    const kicker = getTeamDepthPlayers(winner, "K", 1)[0];
+    if (kicker) ensureStats(kicker).fgMade++;
     if (isUserGame) logs.push({ type:"SCORE", qtr:5, text:`OT: Sudden-death field goal decides the game!` });
   }
 
@@ -1377,6 +1389,7 @@ function simSingleGame(game, isUserGame) {
     home.pf += hScore; home.pa += aScore;
     away.pf += aScore; away.pa += hScore;
     if (hScore > aScore) { home.wins++; away.losses++; } else { away.wins++; home.losses++; }
+    if (G.phase === "REGULAR") recordCoachWin(hScore > aScore ? home : away);
   }
 
   const ticketRev = round1((home.stadium.capacity * (0.78 + home.stadium.tier * 0.06) * (65 + home.stadium.tier * 25)) / 1000000);
@@ -1460,7 +1473,245 @@ function makePlayoffGame(homeId, awayId, round, neutralSite = false) {
   };
 }
 
+const ALMANAC_POSITIONS = { QB:1, RB:1, WR:3, TE:1, OL:5, DL:4, LB:3, CB:2, S:2, K:1, P:1, LS:1 };
+const ALMANAC_RECORD_STATS = {
+  "Passing Yards":"passYds", "Passing TDs":"passTD", "Rushing Yards":"rushYds",
+  "Rushing TDs":"rushTD", "Receiving Yards":"recYds", "Receiving TDs":"recTD",
+  "Sacks":"sacks", "Interceptions":"defInts", "Tackles":"tackles", "Field Goals":"fgMade"
+};
+const ALMANAC_OFFENSE = ["QB", "RB", "WR", "TE", "OL"];
+const ALMANAC_DEFENSE = ["DL", "LB", "CB", "S"];
+
+function almanacTeamName(team) {
+  return team ? `${team.city} ${team.name}` : "Unknown team";
+}
+
+function initializeSeasonExpectations() {
+  if (G.week !== 1) return;
+  G.teams.forEach(team => {
+    if (team.expectationYear === G.year) return;
+    const ratings = getTeamUnitRatings(team);
+    team.expectedWins = Math.max(2, Math.min(15, 8.5 + (ratings.off + ratings.def - 150) / 8));
+    team.expectationYear = G.year;
+  });
+}
+
+function ensureCoachHistory(coach) {
+  if (!coach) return null;
+  if (!coach.id) coach.id = "coach_" + Math.random().toString(36).slice(2, 12);
+  if (!Number.isFinite(coach.careerWins)) coach.careerWins = 0;
+  if (!Number.isFinite(coach.careerChampionships)) coach.careerChampionships = 0;
+  if (coach.historySeasonYear !== G.year) {
+    coach.historySeasonYear = G.year;
+    coach.historySeasonWins = 0;
+    coach.historySeasonChampionships = 0;
+  }
+  return coach;
+}
+
+function recordCoachWin(team) {
+  const coach = ensureCoachHistory(team.staff && team.staff.hc);
+  if (!coach) return;
+  coach.historySeasonWins++;
+  coach.careerWins++;
+}
+
+function almanacPlayerScore(player, stats = ensureStats(player)) {
+  const s = stats;
+  if (player.pos === "QB") return s.passYds / 100 + s.passTD * 2 - s.ints * 1.5 +
+    (s.passAtt ? 15 * s.passCmp / s.passAtt : 0) + s.rushYds / 100 + s.rushTD * 2;
+  if (player.pos === "RB") return (s.rushYds + s.recYds) / 50 + (s.rushTD + s.recTD) * 2;
+  if (["WR", "TE"].includes(player.pos)) return s.recYds / 50 + s.recTD * 2 + s.rec / 10;
+  if (ALMANAC_DEFENSE.includes(player.pos))
+    return s.tackles / 3 + s.sacks * 3 + s.defInts * 5 + s.forcedFumbles * 3;
+  if (player.pos === "K") return s.fgMade * 2 + s.snaps / 100;
+  return s.snaps / 25 + s.starts + player.ovr / 10 - s.penalties;
+}
+
+function almanacPlayerFact(entry) {
+  return { playerId:entry.player.id, name:entry.player.name, pos:entry.player.pos,
+    teamId:entry.team.id, teamName:almanacTeamName(entry.team), conference:entry.team.conf };
+}
+
+function updateAlmanacRecord(scope, category, value, holder, year) {
+  if (!Number.isFinite(value) || value <= 0) return;
+  const records = ensureLeagueHistory().records[scope];
+  const previous = records[category];
+  if (previous && value <= previous.value) return;
+  records[category] = { ...holder, year, value };
+  if (!previous || previous.holderId !== holder.holderId || previous.year !== year) {
+    G.news.unshift(`${holder.name} set the ${scope === "career" ? "career" : "single-season"} ${category} record (${value}).`);
+  }
+}
+
+function updateAlmanacRecords() {
+  G.teams.forEach(team => {
+    team.roster.forEach(player => {
+      if (G.phase !== "REGULAR" && player.regularSeasonSnapshotYear !== G.year) return;
+      const stats = player.regularSeasonSnapshotYear === G.year
+        ? player.regularSeasonSnapshot : ensureStats(player);
+      const career = player.regularCareerStats || ensureCareerStats(player);
+      const currentIncluded = player.regularCareerLastYear === G.year ||
+        (!player.regularCareerStats && player.careerStatsLastAddedYear === G.year);
+      const holder = { holderId:player.id, name:player.name, teamId:team.id, teamName:almanacTeamName(team) };
+      Object.entries(ALMANAC_RECORD_STATS).forEach(([category, key]) => {
+        updateAlmanacRecord("singleSeason", category, stats[key], holder, G.year);
+        updateAlmanacRecord("career", category, (career[key] || 0) + (currentIncluded ? 0 : stats[key]), holder, G.year);
+      });
+    });
+    const coach = ensureCoachHistory(team.staff && team.staff.hc);
+    if (!coach) return;
+    const holder = { holderId:coach.id, name:coach.name, teamId:team.id, teamName:almanacTeamName(team) };
+    updateAlmanacRecord("singleSeason", "Head Coach Wins", coach.historySeasonWins, holder, G.year);
+    updateAlmanacRecord("career", "Head Coach Wins", coach.careerWins, holder, G.year);
+    updateAlmanacRecord("singleSeason", "Head Coach Championships", coach.historySeasonChampionships, holder, G.year);
+    updateAlmanacRecord("career", "Head Coach Championships", coach.careerChampionships, holder, G.year);
+  });
+}
+
+function finalizeRegularSeasonHonors() {
+  const history = ensureLeagueHistory();
+  if (history.seasons.some(season => season.year === G.year && (season.awardsFinalized || season.awards))) return;
+  let season = history.seasons.find(entry => entry.year === G.year);
+  if (!season) {
+    season = { year:G.year };
+    history.seasons.push(season);
+  }
+  const entries = G.teams.flatMap(team => team.roster.map(player => ({ player, team, stats:ensureStats(player) })));
+  (G.freeAgents || []).filter(player => player.almanacStatsYear === G.year).forEach(player => {
+    const team = G.teams.find(candidate => candidate.id === player.previousTeamId);
+    if (team) entries.push({ player, team, stats:ensureStats(player) });
+  });
+  entries.forEach(({ player }) => {
+    ensurePlayerAccolades(player);
+    player.honors = player.honors.filter(honor => honor !== "All-League" && honor !== "All-Star");
+  });
+  const played = entries.filter(entry => entry.stats.games > 0);
+  entries.length = 0;
+  entries.push(...played);
+  entries.forEach(entry => {
+    entry.score = almanacPlayerScore(entry.player, entry.stats) + Math.min(entry.stats.snaps, 1105) / 200;
+  });
+  const ranked = candidates => candidates.slice().sort((a, b) => b.score - a.score ||
+    String(a.player.id).localeCompare(String(b.player.id)));
+  const award = (candidates, key, withWins = false) => {
+    const winner = candidates.slice().sort((a, b) =>
+      (b.score + (withWins ? b.team.wins * 0.8 : 0)) -
+      (a.score + (withWins ? a.team.wins * 0.8 : 0)) ||
+      String(a.player.id).localeCompare(String(b.player.id)))[0];
+    if (!winner) return null;
+    winner.player[key]++;
+    return almanacPlayerFact(winner);
+  };
+  const offensive = entries.filter(entry => ALMANAC_OFFENSE.includes(entry.player.pos));
+  const defensive = entries.filter(entry => ALMANAC_DEFENSE.includes(entry.player.pos));
+  const rookie = entry => entry.player.draftYear === G.year;
+  const comeback = entries.filter(entry => {
+    const player = entry.player;
+    const prior = player.almanacPreviousSeason;
+    const savedPrior = prior && prior.year === G.year - 1 ? prior : null;
+    const missed = savedPrior ? savedPrior.gamesMissed :
+      player.lastSeasonYear === G.year - 1 ? player.gamesMissedLastSeason : 0;
+    const injury = missed >= 6 || (savedPrior && savedPrior.majorLowerBodyInjury);
+    const slump = savedPrior && savedPrior.previousScore > 0 && savedPrior.score < savedPrior.previousScore * 0.7 &&
+      entry.score > savedPrior.score * 1.5;
+    return (injury || slump) && entry.score >= 20;
+  });
+  const coaches = G.teams.filter(team => team.staff && team.staff.hc).sort((a, b) =>
+    ((b.wins - (b.expectationYear === G.year ? b.expectedWins : 8.5)) + b.wins * 0.25) -
+    ((a.wins - (a.expectationYear === G.year ? a.expectedWins : 8.5)) + a.wins * 0.25) ||
+    a.id - b.id);
+  season.awards = {
+    mvp:award(offensive.concat(defensive), "mvps", true),
+    opoy:award(offensive, "opoys"), dpoy:award(defensive, "dpoys"),
+    oroy:award(offensive.filter(rookie), "oroys"), droy:award(defensive.filter(rookie), "droys"),
+    cpoy:award(comeback, "cpoys"),
+    coty:coaches.length ? { name:coaches[0].staff.hc.name, teamId:coaches[0].id,
+      teamName:almanacTeamName(coaches[0]) } : null
+  };
+  season.allLeague = { first:[], second:[] };
+  season.allStars = { Federal:[], Continental:[] };
+  Object.entries(ALMANAC_POSITIONS).forEach(([pos, count]) => {
+    const position = ranked(entries.filter(entry => entry.player.pos === pos));
+    ["first", "second"].forEach((tier, index) => {
+      position.slice(index * count, (index + 1) * count).forEach(entry => {
+        entry.player[index ? "allLeagueSecond" : "allLeagueFirst"]++;
+        entry.player.allProHonors = (entry.player.allProHonors || 0) + 1;
+        if (!entry.player.honors.includes("All-League")) entry.player.honors.push("All-League");
+        season.allLeague[tier].push(almanacPlayerFact(entry));
+      });
+    });
+    ["Federal", "Continental"].forEach(conf => {
+      position.filter(entry => entry.team.conf === conf).slice(0, count).forEach(entry => {
+        entry.player.allStarSelections++;
+        entry.player.proBowlHonors = (entry.player.proBowlHonors || 0) + 1;
+        if (!entry.player.honors.includes("All-Star")) entry.player.honors.push("All-Star");
+        season.allStars[conf].push(almanacPlayerFact(entry));
+      });
+    });
+  });
+  entries.forEach(({ player, stats, score }) => {
+    if (!player.regularCareerStats) {
+      player.regularCareerStats = { ...ensureCareerStats(player) };
+      if (player.careerStatsLastAddedYear === G.year) player.regularCareerLastYear = G.year;
+    }
+    if (player.regularCareerLastYear !== G.year) {
+      PLAYER_STAT_KEYS.forEach(key => { player.regularCareerStats[key] = (player.regularCareerStats[key] || 0) + stats[key]; });
+      player.regularCareerLastYear = G.year;
+      if (player.ovr >= 92) player.peakSeasons = (player.peakSeasons || 0) + 1;
+    }
+    player.regularSeasonSnapshot = { ...stats };
+    player.regularSeasonSnapshotYear = G.year;
+    const injuries = [player.injury, player.pendingMajorInjury, ...(player.pendingMajorInjuries || [])].filter(Boolean);
+    player.almanacPreviousSeason = { year:G.year, score, previousScore:
+      player.almanacPreviousSeason ? player.almanacPreviousSeason.score : 0,
+      gamesMissed:Math.max(player.gamesMissedThisSeason || 0, player.injuryGamesMissed || 0),
+      majorLowerBodyInjury:injuries.some(injury => injury.isLowerBodyMajor) };
+  });
+  season.awardsFinalized = true;
+  updateAlmanacRecords();
+}
+
+function finalizeChampionshipHistory() {
+  const history = ensureLeagueHistory();
+  let season = history.seasons.find(entry => entry.year === G.year);
+  if (!season) {
+    season = { year:G.year };
+    history.seasons.push(season);
+  }
+  if (season.championshipFinalized || Number.isInteger(season.championId)) return;
+  const finalRound = G.playoffs.rounds[G.playoffs.rounds.length - 1];
+  const game = finalRound && finalRound[0];
+  if (!game || !Number.isInteger(game.winnerId)) return;
+  const champion = G.teams[game.winnerId];
+  const runnerUp = G.teams[game.winnerId === game.homeId ? game.awayId : game.homeId];
+  season.championId = champion.id;
+  season.championName = almanacTeamName(champion);
+  season.runnerUpId = runnerUp.id;
+  season.runnerUpName = almanacTeamName(runnerUp);
+  season.score = { champion:game.winnerId === game.homeId ? game.homeScore : game.awayScore,
+    runnerUp:game.winnerId === game.homeId ? game.awayScore : game.homeScore };
+  season.playoffResults = G.playoffs.rounds.flat().map(result => ({
+    round:result.round, homeId:result.homeId, awayId:result.awayId,
+    homeName:almanacTeamName(G.teams[result.homeId]), awayName:almanacTeamName(G.teams[result.awayId]),
+    homeScore:result.homeScore, awayScore:result.awayScore, winnerId:result.winnerId
+  }));
+  Object.values(season.allStars || {}).flat().forEach(fact => {
+    fact.championshipFinalist = fact.teamId === champion.id || fact.teamId === runnerUp.id;
+  });
+  champion.roster.filter(player => player.squad === "ACTIVE" || player.onIR || player.squad === "IR")
+    .forEach(player => { ensurePlayerAccolades(player); player.championships++; });
+  const coach = ensureCoachHistory(champion.staff && champion.staff.hc);
+  if (coach) {
+    coach.careerChampionships++;
+    coach.historySeasonChampionships++;
+  }
+  season.championshipFinalized = true;
+  updateAlmanacRecords();
+}
+
 function beginPostseason() {
+  finalizeRegularSeasonHonors();
   const seeds = getPlayoffSeeds();
   const round = [];
   ["Federal", "Continental"].forEach(conf => {
@@ -1516,6 +1767,7 @@ function buildNextPlayoffRound() {
     playoffs.championId = winners[0];
     G.champions = G.champions || [];
     G.champions.unshift({ year: G.year, teamId: playoffs.championId });
+    finalizeChampionshipHistory();
     G.news.unshift(`${G.teams[playoffs.championId].city} ${G.teams[playoffs.championId].name} won the ${G.year} League Championship!`);
     beginContractDecisions();
   }
@@ -1529,6 +1781,7 @@ function simWeek() {
   if (cap.space < 0) { alert(`Over salary cap by ${fmtM(Math.abs(cap.space))}. Clear cap space first.`); return; }
 
   if (G.phase === "REGULAR" && G.week <= 18) {
+    initializeSeasonExpectations();
     const completedWeek = G.week;
     G.teams.filter(team => team.id !== G.userTeamId).forEach(manageCpuMedicalRoster);
     G.teams.forEach(team => recordRegularWeekCash(team, G.year, G.week));
@@ -1540,6 +1793,7 @@ function simWeek() {
       if (isUser) G.lastWeekLogs = g.logs;
     });
     G.teams.forEach(advanceMedicalWeek);
+    updateAlmanacRecords();
     if (completedWeek >= 7 && completedWeek <= 9) simulateCpuDeadlineTrades(completedWeek);
     if (completedWeek >= 12) evaluatePlayoffClinchStatus();
     G.week++;
@@ -2972,6 +3226,58 @@ function reSignPracticeSquadPlayer(playerId) {
   return true;
 }
 
+function archiveRetiredPlayer(player, team, retirementYear) {
+  const history = ensureLeagueHistory();
+  if (history.retiredPlayers.some(entry => entry.playerId === player.id) ||
+      history.hallOfFame.some(entry => entry.playerId === player.id)) return;
+  ensurePlayerAccolades(player);
+  const teams = Object.entries(player.historyTeamGames || {}).sort((a, b) => b[1] - a[1] || Number(a[0]) - Number(b[0]));
+  const primaryId = teams.length ? Number(teams[0][0]) : team ? team.id : player.previousTeamId;
+  const primary = G.teams.find(candidate => candidate.id === primaryId);
+  history.retiredPlayers.push({
+    playerId:player.id, name:player.name, pos:player.pos, primaryTeamId:primary ? primary.id : null,
+    primaryTeamName:almanacTeamName(primary), retirementYear,
+    careerStats:{ ...ensureCareerStats(player) }, peakSeasons:player.peakSeasons || 0,
+    accolades:Object.fromEntries(PLAYER_ACCOLADE_KEYS.map(key => [key, player[key]]))
+  });
+}
+
+function calculateHofScore(player) {
+  const s = player.careerStats || {};
+  const a = player.accolades || {};
+  let production;
+  if (player.pos === "QB") production = (s.passYds || 0) / 1000 + (s.passTD || 0) / 15;
+  else if (player.pos === "RB") production = ((s.rushYds || 0) + (s.recYds || 0)) / 250 +
+    ((s.rushTD || 0) + (s.recTD || 0)) / 5;
+  else if (["WR", "TE"].includes(player.pos)) production = (s.recYds || 0) / 250 + (s.recTD || 0) / 5;
+  else if (ALMANAC_DEFENSE.includes(player.pos)) production = (s.tackles || 0) / 35 +
+    (s.sacks || 0) / 2 + (s.defInts || 0) * 1.5;
+  else if (player.pos === "K") production = (s.fgMade || 0) / 8;
+  else production = (s.starts || 0) / 3;
+  return Math.round((production + (s.starts || 0) / 15 + (player.peakSeasons || 0) * 3 +
+    (a.mvps || 0) * 12 + ((a.opoys || 0) + (a.dpoys || 0)) * 6 +
+    (a.allLeagueFirst || 0) * 4 + (a.allStarSelections || 0) * 2 +
+    (a.championships || 0) * 2) * 10) / 10;
+}
+
+function inductHallOfFame(inductionYear) {
+  const history = ensureLeagueHistory();
+  if (history.hofProcessedYears.includes(inductionYear)) return;
+  const inducted = new Set(history.hallOfFame.map(entry => entry.playerId));
+  const eligible = history.retiredPlayers.filter(player =>
+    Number.isInteger(player.retirementYear) && inductionYear - player.retirementYear >= 5 &&
+    !inducted.has(player.playerId))
+    .map(player => ({ player, score:calculateHofScore(player) }))
+    .filter(entry => entry.score >= 35)
+    .sort((a, b) => b.score - a.score || String(a.player.playerId).localeCompare(String(b.player.playerId)));
+  eligible.slice(0, 5).forEach(({ player, score }) => {
+    history.hallOfFame.push({ ...player, inductionYear, hofScore:score,
+      firstBallot:inductionYear - player.retirementYear === 5 && score >= 90 });
+    G.news.unshift(`${player.name} entered the ${inductionYear} Hall of Fame.`);
+  });
+  history.hofProcessedYears.push(inductionYear);
+}
+
 function processSeasonRolloverAndCap() {
   if (G.progressionReport && G.progressionReport.year === G.year) return;
   accountGmSeason();
@@ -2997,10 +3303,14 @@ function processSeasonRolloverAndCap() {
   ageUnfoundChipFreeAgents(G.year + 1);
   G.freeAgents = G.freeAgents.filter(player => {
     if (player.undraftedFreeAgent && !player.chipDiscovered) return true;
+    if (player.almanacStatsYear === G.year) addCurrentSeasonToCareer(player, G.year);
     player.age++;
     const entry = runPlayerProgression(player, null, G.year, topPerformers);
     report.players.push(entry);
-    if (entry.retired) report.retirements.push(entry);
+    if (entry.retired) {
+      report.retirements.push(entry);
+      archiveRetiredPlayer(player, null, G.year);
+    }
     return !entry.retired;
   });
 
@@ -3081,6 +3391,7 @@ function processSeasonRolloverAndCap() {
       report.players.push(entry);
       if (entry.retired) {
         report.retirements.push(entry);
+        archiveRetiredPlayer(p, t, G.year);
         t.deadCapCurrent = roundMoney(t.deadCapCurrent + getRemainingProratedBonus(p.contract));
         return false;
       }
@@ -3101,6 +3412,7 @@ function processSeasonRolloverAndCap() {
     });
   });
 
+  inductHallOfFame(G.year + 1);
   G.progressionReport = report;
   G.teams.forEach(team => {
     Object.values(STAFF_ROLES).forEach(config => {
@@ -3614,6 +3926,7 @@ function startNextRegularSeason() {
   G.year += 1; G.week = 1; G.phase = "REGULAR";
   G.freeAgents = G.freeAgents.filter(player => !player.undraftedFreeAgent ||
     (player.hiddenTraits && player.hiddenTraits.includes("ChipOnShoulder") && !player.chipDiscovered));
+  G.freeAgents.forEach(player => { player.stats = {}; ensureStats(player); });
   G.draftClass = genDraftClass(G.year + 1);
   initializeScoutingReports();
   G.offseasonStage = null;

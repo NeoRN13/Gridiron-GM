@@ -40,7 +40,11 @@ New franchises use `SCHEMA_VERSION = 2`. Saves from older schemas are discarded 
 
 After re-signing and before free agency, the league records a saved progression and retirement report. Base ratings follow attribute changes and stay between 40 and the player's potential (at most 99); temporary motivation modifiers affect game ratings separately. The report can be reopened from the hub and includes team and league progression and league retirements.
 
-Progression playing time is a bounded proxy: games played divided by scheduled regular-season games, multiplied by 1.0 for a starter by position/depth or 0.45 for a reserve. Offensive, defensive, or special-teams coordinator rating represents development coaching; an 85-rated head coach represents strict discipline. Honors can trigger longevity when available, but this version does not generate All-Pro or Pro Bowl awards.
+Progression playing time is a bounded proxy: games played divided by scheduled regular-season games, multiplied by 1.0 for a starter by position/depth or 0.45 for a reserve. Offensive, defensive, or special-teams coordinator rating represents development coaching; an 85-rated head coach represents strict discipline. All-League and All-Star honors can trigger longevity.
+
+## League almanac
+
+The almanac records season awards, positional All-League and conference All-Star selections, championship results, player and coach records, and Hall of Fame inductees. Awards and new player records use regular-season production. Existing career totals are retained as a baseline, but older saves do not distinguish regular-season and postseason career stats. Retired players become eligible after five years; a class may be smaller than three when too few candidates meet the selection threshold. Existing v2 saves retain their history and start tracking unavailable historical information prospectively.
 
 ## Injuries and medical care
 
