@@ -7,6 +7,8 @@ let draftRoundFilter = "ALL";
 let statsScope = "TEAM"; // TEAM | LEAGUE
 let statsCat = "PASS";   // PASS | RUSH | REC | DEF | PEN
 let leagueView = "STANDINGS";
+let almanacView = "TIMELINE";
+let almanacYear = null;
 let scheduleTeamId = null;
 let newGameTeamId = 31;
 let newSaveSlotId = 1;
@@ -92,6 +94,7 @@ function render() {
   else if (currentTab === "draft") main.innerHTML = viewDraft();
   else if (currentTab === "compensatory") main.innerHTML = viewCompensatoryTracker();
   else if (currentTab === "league") main.innerHTML = viewLeague();
+  else if (currentTab === "almanac") main.innerHTML = viewAlmanac();
   else if (currentTab === "depth-chart") main.innerHTML = viewDepthChart();
   else if (currentTab === "trade") main.innerHTML = viewTradeHub();
   else if (currentTab === "stats") main.innerHTML = viewStats();
@@ -208,6 +211,7 @@ async function loadSaveSlot(slotId) {
   }
   activeSaveSlotId = slotId;
   G = slot.game;
+  ensureLeagueHistory();
   G.teams.forEach(ensureTeamGameplayState);
   ensureGmCareer();
   const needsStaffMarket = !Array.isArray(G.staffCandidates) && G.phase === "OFFSEASON";
@@ -244,6 +248,7 @@ async function loadSaveSlot(slotId) {
       (!G.draftPicks.length || G.draftYear !== G.year + 1)) initializeDraftOrder();
   [...G.teams.flatMap(team => team.roster), ...G.freeAgents, ...(G.draftClass || [])].forEach(player => {
     ensurePlayerMedicalState(player);
+    ensurePlayerAccolades(player);
     ensureStats(player);
     ensureCareerStats(player);
   });
@@ -308,6 +313,70 @@ function escapeGmText(value) {
   return String(value).replace(/[&<>"']/g, char => ({
     "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"
   })[char]);
+}
+
+function viewAlmanac() {
+  const history = ensureLeagueHistory();
+  const seasons = history.seasons.slice().sort((a, b) => b.year - a.year);
+  const navigation = `<div class="card"><div class="grid-3">
+    ${[["TIMELINE","Champions & Timeline"],["AWARDS","Awards & Honors"],["HOF","Hall of Fame"],["RECORDS","Record Book"]]
+      .map(([key, label]) => `<button class="${almanacView === key ? "" : "secondary"}" onclick="almanacView='${key}';render()">${label}</button>`).join("")}
+    </div></div>`;
+  const person = fact => fact ? `${escapeGmText(fact.name)}${fact.pos ? ` (${escapeGmText(fact.pos)})` : ""} - ${escapeGmText(fact.teamName || "")}` : "Not awarded";
+  if (almanacView === "AWARDS") {
+    const completed = seasons.filter(season => season.awardsFinalized || season.awards);
+    if (!completed.length) return navigation + `<div class="card">No completed season awards yet.</div>`;
+    const season = completed.find(entry => entry.year === almanacYear) || completed[0];
+    const labels = { mvp:"League MVP", opoy:"Offensive Player of the Year", dpoy:"Defensive Player of the Year",
+      oroy:"Offensive Rookie of the Year", droy:"Defensive Rookie of the Year",
+      cpoy:"Comeback Player of the Year", coty:"Coach of the Year" };
+    const roster = (title, list) => `<div class="card"><div class="card-header">${title}</div>${
+      (list || []).map(fact => `<div class="row"><span>${person(fact)}</span>${fact.championshipFinalist ? "<span>Championship finalist</span>" : ""}</div>`).join("") || "No selections."}</div>`;
+    return navigation + `<div class="card"><label>Season <select onchange="almanacYear=Number(this.value);render()">${
+      completed.map(entry => `<option value="${Number(entry.year)}" ${entry === season ? "selected" : ""}>${escapeGmText(entry.year)}</option>`).join("")
+      }</select></label>${Object.entries(labels).map(([key, label]) =>
+      `<div class="row"><span>${label}</span><b>${person((season.awards || {})[key])}</b></div>`).join("")}</div>` +
+      roster("First All-League", (season.allLeague || {}).first) +
+      roster("Second All-League", (season.allLeague || {}).second) +
+      roster("Federal All-Stars", (season.allStars || {}).Federal) +
+      roster("Continental All-Stars", (season.allStars || {}).Continental);
+  }
+  if (almanacView === "HOF") {
+    return navigation + (history.hallOfFame.slice().sort((a, b) => b.inductionYear - a.inductionYear)
+      .map(entry => {
+        const stats = entry.careerStats || {};
+        const trophies = Object.values(entry.accolades || {}).reduce((sum, value) => sum + (Number.isFinite(value) ? value : 0), 0);
+        const statText = Object.entries(ALMANAC_RECORD_STATS).filter(([, key]) => stats[key])
+          .map(([label, key]) => `${label}: ${escapeGmText(stats[key])}`).join(" | ");
+        return `<div class="card"><div class="card-header"><b>${escapeGmText(entry.name)} (${escapeGmText(entry.pos)})</b>
+          <span>${entry.firstBallot ? "First ballot" : ""}</span></div>
+          <p>${escapeGmText(entry.primaryTeamName)} | Inducted ${escapeGmText(entry.inductionYear)} | Retired ${escapeGmText(entry.retirementYear)}</p>
+          <p>${trophies} honors | Score ${escapeGmText(entry.hofScore)}</p><p>${statText || "No recorded career totals."}</p></div>`;
+      }).join("") || `<div class="card">No Hall of Fame inductees yet.</div>`);
+  }
+  if (almanacView === "RECORDS") {
+    return navigation + ["singleSeason", "career"].map(scope => `<div class="card"><div class="card-header">${
+      scope === "career" ? "Career" : "Single-season"} Records</div>${Object.keys(ALMANAC_RECORD_STATS).concat(["Head Coach Wins", "Head Coach Championships"])
+      .map(category => {
+        const record = history.records[scope][category];
+        return `<div class="row"><span>${category}</span><b>${record ?
+          `${escapeGmText(record.value)} - ${escapeGmText(record.name)}, ${escapeGmText(record.teamName)} (${escapeGmText(record.year)})` : "Not recorded"}</b></div>`;
+      }).join("")}</div>`).join("");
+  }
+  const champions = seasons.filter(season => season.championshipFinalized || season.championName);
+  (G.champions || []).forEach(champion => {
+    if (champions.some(season => season.year === champion.year)) return;
+    const team = G.teams.find(candidate => candidate.id === champion.teamId);
+    champions.push({ year:champion.year, championName:almanacTeamName(team) });
+  });
+  champions.sort((a, b) => b.year - a.year);
+  return navigation + (champions.map(season => `<div class="card">
+    <div class="card-header"><b>${escapeGmText(season.year)} - ${escapeGmText(season.championName)}</b></div>
+    <p>${season.runnerUpName && season.score ?
+      `Defeated ${escapeGmText(season.runnerUpName)} ${escapeGmText(season.score.champion)}-${escapeGmText(season.score.runnerUp)}` :
+      "Score and runner-up not recorded."}</p>
+    ${(season.playoffResults || []).map(game => `<div class="row"><span>${escapeGmText(game.round)}</span><span>${escapeGmText(game.homeName)} ${escapeGmText(game.homeScore)} - ${escapeGmText(game.awayScore)} ${escapeGmText(game.awayName)}</span></div>`).join("")}
+    </div>`).join("") || `<div class="card">No championships recorded yet.</div>`);
 }
 
 function formatGmMoney(amount) {
@@ -1763,11 +1832,12 @@ function openPlayerModal(playerId) {
     (p.contract.yearsLeft > 1 || existingVoidYears > 0);
   const incentives = p.contract.incentives || {};
   const hasIncentives = (incentives.playingTime || 0) > 0 || (incentives.milestone || 0) > 0;
+  ensurePlayerAccolades(p);
 
   openModal(`
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-      <h3 style="margin:0">${p.name}</h3>
-      <span class="badge">${p.pos} • ${p.squad}</span>
+      <h3 style="margin:0">${escapeGmText(p.name)}</h3>
+      <span class="badge">${escapeGmText(p.pos)} • ${escapeGmText(p.squad)}</span>
     </div>
     <div class="grid-3" style="margin-bottom:10px">
       <div class="stat-box"><div class="stat-lbl">OVR / POT</div><div class="stat-num">${p.ovr} / ${p.pot}</div></div>
@@ -1776,6 +1846,8 @@ function openPlayerModal(playerId) {
     </div>
     ${getEffectiveOvr(p) !== p.ovr ? `<p>Effective OVR this season: ${getEffectiveOvr(p)} (base ${p.ovr})</p>` : ""}
     ${p.traits && p.traits.length ? `<p>Traits: ${p.traits.map(escapeGmText).join(", ")}</p>` : ""}
+    <div class="card"><b>Career Accolades</b><p>MVP ${p.mvps} | OPOY ${p.opoys} | DPOY ${p.dpoys} | OROY ${p.oroys} | DROY ${p.droys} | CPOY ${p.cpoys}</p>
+      <p>First All-League ${p.allLeagueFirst} | Second All-League ${p.allLeagueSecond} | All-Star ${p.allStarSelections} | Championships ${p.championships}</p></div>
     <div class="card" style="background:var(--card-alt)">
       <div class="row"><span>Years Remaining</span><b>${p.contract.yearsLeft} yrs</b></div>
       ${existingVoidYears ? `<div class="row"><span>Void Years</span><b>${existingVoidYears}</b></div>` : ""}
